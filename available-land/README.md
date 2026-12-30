@@ -26,6 +26,7 @@ A cell belongs to a region when its centre is inside. Regions may overlap: each 
 | `roads` | Optional. Lines or polygons |
 | `excluded_areas` | Optional. Polygons: other areas where nothing may be built, such as military land. Nature may be here too |
 | `elevation` | Optional. A raster with one band of heights in metres. It should reach a little beyond the regions |
+| `resource` | Optional. A raster with one band of values that say how good the land is, such as average wind speed. It changes no other number |
 
 **Where there is steep land, nature, water or roads, the result is too high without these layers.**
 
@@ -67,6 +68,8 @@ Your regions with all their fields, and:
 | `available_pct` | The same as a share of the region's cells |
 | `unknown_pct` | Share of the cells without a known land cover |
 | `unknown_slope_pct` | Share of the cells without a known slope. Empty without `elevation` |
+| `resource_mean` | Average of `resource` over the available land, in the raster's own unit. Empty without `resource`, or where no available land has a value |
+| `unknown_resource_pct` | Share of the available land where `resource` has no value. The average leaves it out |
 | `p_nom_max_mw` | `available_km2` × `mw_per_km2` |
 | `technology`, `mw_per_km2` | What it was calculated for |
 
@@ -75,6 +78,7 @@ A region smaller than a cell gets no result (empty, not 0), and a note says so. 
 ## What it can't tell you
 
 - **It is a technical ceiling, not a forecast.** Wind speed, sun, the grid, access by road, ownership, noise rules and public consent are not in it.
+- **`resource_mean` is not energy.** The energy of a wind turbine doesn't rise evenly with wind speed, so two regions with the same average can give different amounts. Use it to compare land, not to calculate a yield.
 - **Never add wind and solar.** They can count the same land twice.
 - **Cells of 100 m miss scattered houses.** The land cover map shows towns, not every farm, so in the countryside the distance rule finds too little.
 - **Unknown land counts as unavailable.** Look at `unknown_pct`: where it is high, the result is too low. A town outside the raster isn't seen at all.
@@ -85,6 +89,22 @@ A region smaller than a cell gets no result (empty, not 0), and a note says so. 
 - **It differs from a PyPSA run**, for wind by 0.5 to 22 % in the four countries we compared. See [Compared with atlite](#compared-with-atlite).
 
 It refuses a coordinate system in which areas are not true. That includes `ESRI:54009` (Mollweide), PyPSA-Earth's choice: as GDAL calculates it, areas are up to 0.7 % off.
+
+## Where to get wind and sun
+
+Any raster with one band works, if you know its unit. Two free sources for the whole world:
+
+| | [Global Wind Atlas](https://globalwindatlas.info/en/download/gis-files) | [Global Solar Atlas](https://globalsolaratlas.info/download) |
+|---|---|---|
+| Take | Average wind speed, at the height of your turbines | PVOUT, the output of a solar panel |
+| Licence | [CC BY 4.0](https://globalwindatlas.info/en/about/TermsOfUse) | [CC BY 4.0, with a rule for disputes](https://globalsolaratlas.info/support/terms-of-use) |
+
+(Read on 2026-12-30.) Two things to know:
+
+- **Download by hand, in a browser.** The terms of both forbid robots and other automatic access. The tool never downloads anything itself.
+- **Name the source on your map.** Both ask for a set text, which their terms of use give. The result is made from their data, so it needs the credit too.
+
+Give a wind raster to a run for wind, and a solar raster to a run for solar. The tool can't tell them apart.
 
 ## Compared with atlite
 
@@ -157,6 +177,8 @@ With a maximum slope and a distance to roads, on places made up for the test (20
 | 784 million cells, 500,000 roads | 2.7 minutes | 0.38 GB | 2.5 GB |
 
 Without these rules, the same places took 0.21 and 0.35 GB. Shapes go one at a time, so memory doesn't grow with their number, but disk does. One enormous shape must still fit in memory.
+
+A raster of wind or sun in cells of 250 m added 0.05 GB to a run of 784 million cells, and about half a minute.
 
 ## Tests
 

@@ -5,6 +5,7 @@
 - New optional inputs `nature`, `water` and `roads`, each with a distance: `nature_distance_m`, `water_distance_m`, `roads_distance_m`. `excluded_areas` has one too: `excluded_areas_distance_m`.
 - New optional input `elevation`, with the setting `max_slope_pct`. It has no default.
 - New output field `unknown_slope_pct`. It is empty without `elevation`.
+- New optional input `resource`, a raster of wind or sun, with the output fields `resource_mean` and `unknown_resource_pct`: the average over the available land.
 - One note now names every layer that wasn't given. It replaces the note about excluded areas.
 
 - The README has a comparison with atlite in four countries. It corrects the earlier claim that PyPSA's settings give 0.4 to 0.9 % more land for wind: it was 0.5 to 22 %.
