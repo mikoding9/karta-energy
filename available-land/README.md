@@ -82,9 +82,41 @@ A region smaller than a cell gets no result (empty, not 0), and a note says so. 
 - **It misses short steep slopes.** The slope is that between cells of 100 m, so a bank or a small cliff doesn't show, and the result can be too high. Heights in larger cells than the grid miss more; a note says so.
 - **A missing layer raises the result**, and nothing in the numbers shows it. The notes do.
 - **A layer is only as good as its map.** Roads or rivers that aren't in it aren't taken out.
-- **It differs a little from a PyPSA run.** PyPSA's own step (atlite) measures the distance to settlement as a diamond, not a circle, unless told otherwise, and doesn't see towns outside the region it works on. On our test country it gave 0.4 to 0.9 % more land for wind. With circles and a margin around the regions, atlite and this tool agreed cell for cell on a raster in the same grid, and within 0.02 % on one in longitude and latitude.
+- **It differs from a PyPSA run**, for wind by 0.5 to 22 % in the four countries we compared. See [Compared with atlite](#compared-with-atlite).
 
 It refuses a coordinate system in which areas are not true. That includes `ESRI:54009` (Mollweide), PyPSA-Earth's choice: as GDAL calculates it, areas are up to 0.7 % off.
+
+## Compared with atlite
+
+[atlite](https://github.com/PyPSA/atlite) is the library PyPSA uses for this step. We compared four whole countries on 2026-12-30, with atlite 0.8.0, the default values for wind and solar, and no optional layers. **With the same settings, both count the same cells: the difference is 0 in all eight cases.** With PyPSA's own settings atlite finds more land for wind:
+
+| | Tool, wind | atlite as PyPSA uses it | Tool, solar | atlite as PyPSA uses it |
+|---|--:|--:|--:|--:|
+| Netherlands (flat, many towns) | 3,798 km² | +22.4 % | 25,580 km² | -0.04 % |
+| Switzerland (mountains) | 20,851 km² | +3.0 % | 21,298 km² | -0.05 % |
+| Greece (islands) | 82,718 km² | +3.9 % | 62,511 km² | -0.07 % |
+| Kenya (outside Europe) | 537,596 km² | +0.5 % | 498,752 km² | -0.01 % |
+
+These numbers only compare two programs. Without nature, slope and the other layers they are too high as an answer for a country.
+
+Where the difference comes from, step by step:
+
+| atlite counts | Netherlands, wind | Switzerland, wind | Greece, wind | Kenya, wind |
+|---|--:|--:|--:|--:|
+| as PyPSA uses it | +22.387 % | +3.005 % | +3.874 % | +0.528 % |
+| with circles | +0.953 % | +0.029 % | +0.146 % | -0.003 % |
+| and with the land around the country | -0.122 % | -0.031 % | -0.001 % | -0.001 % |
+| and with the exact place of each cell | 0 | 0 | 0 | 0 |
+
+- **Circles.** PyPSA leaves atlite's distance to settlement as a diamond: 1000 m to the north, but only about 700 m to the north-east. So more land is left. It matters most where towns are close together and little land is left between them.
+- **Land around.** atlite doesn't see what is outside a region, such as a town just across the border. PyPSA works on smaller regions than a country, so there it can matter more.
+- **Exact place.** atlite looks up the land cover at a place that may be a fraction of a cell off. This tool calculates it for each cell.
+
+For solar there is no distance to settlement, so only the last two apply.
+
+Every change to the tool is compared again on made-up places, with nature, water and roads too, and must give the same cells. The maximum slope isn't compared, because atlite has no rule for it. The four countries run by hand, on GitHub: `Compare with atlite`. The scripts are in [`compare`](compare).
+
+Data: [Copernicus Global Land Cover](https://doi.org/10.5281/zenodo.3939050) 2019, 100 m, CC BY 4.0. Borders from [Natural Earth](https://www.naturalearthdata.com/), 1:10m, public domain, without the Caribbean part of the Netherlands.
 
 ## Running it
 
