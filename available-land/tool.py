@@ -2,8 +2,8 @@
 """Available land and installable capacity for each region (a custom tool, experimental).
 
 Counts the cells of a land cover map where wind or solar parks may stand: an allowed class,
-far enough from settlement, and outside the excluded areas. README.md describes the method,
-the sources of the default values, and what the result can't say.
+far enough from settlement, not too steep, and outside the areas to keep out. README.md
+describes the method, the sources of the default values, and what the result can't say.
 
 The work goes in blocks of cells, so memory doesn't grow with the area.
 """
@@ -37,12 +37,35 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     },
 }
 
+# The layers to keep out, each with a distance of its own. PyPSA-Eur and PyPSA-Earth take out
+# nature without a distance (`natura`; read on 2026-12-30). They have no rule for water or roads,
+# and no limit of slope for wind or solar. So the distances are 0, and the slope has no default.
+KEPT_OUT = {
+    "nature": "nature",
+    "water": "water",
+    "roads": "roads",
+    "excluded_areas": "excluded areas",
+}
+WITH_LINES = ("water", "roads")
+
+
+def _distance_param(title: str, description: str) -> dict[str, Any]:
+    return {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 50000,
+        "default": 0,
+        "title": title,
+        "description": description,
+    }
+
+
 CLASS = {"type": "integer", "minimum": -32768, "maximum": 65535}
 
 MANIFEST: dict[str, Any] = {
     "contract": 1,
     "name": "available-land",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "title": "Available land for wind or solar",
     "description": (
         "How much land in each region could hold wind or solar parks, and how many megawatts at"
@@ -68,9 +91,51 @@ MANIFEST: dict[str, Any] = {
             "kind": "vector",
             "geometry": "polygon",
             "title": "Excluded areas",
-            "description": "Areas where nothing may be built, such as nature reserves.",
+            "description": (
+                "Other areas where nothing may be built, such as military land. Nature has an"
+                " input of its own, but may be here too."
+            ),
             "required": False,
-            "whenAbsent": "Protected areas count as available, so the result will be too high.",
+            "whenAbsent": "Such areas count as available, so the result will be too high.",
+        },
+        {
+            "name": "nature",
+            "kind": "vector",
+            "geometry": "polygon",
+            "title": "Nature",
+            "description": "Protected areas, where nothing may be built.",
+            "required": False,
+            "whenAbsent": (
+                "Protected areas count as available, unless they are in the excluded areas. The"
+                " result will be too high."
+            ),
+        },
+        {
+            "name": "water",
+            "kind": "vector",
+            "title": "Water",
+            "description": "Rivers and lakes, as lines or polygons. Lines need a distance.",
+            "required": False,
+            "whenAbsent": "Only water that the land cover shows is taken out.",
+        },
+        {
+            "name": "roads",
+            "kind": "vector",
+            "title": "Roads",
+            "description": "Lines or polygons. Lines need a distance.",
+            "required": False,
+            "whenAbsent": "Land on and beside roads counts as available.",
+        },
+        {
+            "name": "elevation",
+            "kind": "raster",
+            "title": "Elevation",
+            "description": (
+                "One band of heights in metres, for the maximum slope. It should reach a little"
+                " beyond the regions."
+            ),
+            "required": False,
+            "whenAbsent": "Steep land counts as available, so the result will be too high.",
         },
     ],
     "params": {
@@ -135,6 +200,30 @@ MANIFEST: dict[str, Any] = {
                 "title": "Classes that mean unknown",
                 "description": "Beside the raster's own nodata value. They count as unavailable.",
             },
+            "max_slope_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "title": "Maximum slope, in percent",
+                "description": (
+                    "Needed with an elevation raster, and only then. 100 % is 45 degrees. There is"
+                    " no default, because published limits differ widely."
+                ),
+            },
+            "nature_distance_m": _distance_param(
+                "Distance to nature, in metres", "0 takes out only the areas themselves."
+            ),
+            "water_distance_m": _distance_param(
+                "Distance to water, in metres",
+                "0 takes out only the areas themselves. Lines need more than 0.",
+            ),
+            "roads_distance_m": _distance_param(
+                "Distance to roads, in metres",
+                "0 takes out only the areas themselves. Lines need more than 0.",
+            ),
+            "excluded_areas_distance_m": _distance_param(
+                "Distance to excluded areas, in metres", "0 takes out only the areas themselves."
+            ),
             "cell_m": {
                 "type": "number",
                 "minimum": 10,
@@ -162,6 +251,7 @@ MANIFEST: dict[str, Any] = {
             {"name": "available_km2", "type": "number", "title": "Available land (km²)"},
             {"name": "available_pct", "type": "number", "title": "Available land (%)"},
             {"name": "unknown_pct", "type": "number", "title": "Unknown land cover (%)"},
+            {"name": "unknown_slope_pct", "type": "number", "title": "Unknown slope (%)"},
             {"name": "p_nom_max_mw", "type": "number", "title": "Installable at most (MW)"},
             {"name": "technology", "type": "text", "title": "Technology"},
             {"name": "mw_per_km2", "type": "number", "title": "Megawatts per km²"},
@@ -179,6 +269,8 @@ MAX_STRETCH = 0.10
 """How wrong distances may be on the plane before the tool refuses."""
 UNKNOWN = -(2**31)
 """Nodata of the land cover on the grid: no class of the manifest can have it."""
+STRIP = 256
+"""Rows of a block whose slope is worked out at once."""
 WHOLE_NUMBERS = (
     gdal.GDT_Byte,
     gdal.GDT_Int8,
@@ -286,24 +378,52 @@ def _open(path: Path, driver: str, kind: int) -> gdal.Dataset:
         raise fail(f"A file can't be read: {error}") from None
 
 
-def _polygons(geometry: ogr.Geometry | None, what: str) -> ogr.Geometry | None:
-    """The valid polygons of a geometry, or nothing for an empty one."""
+def _shape(geometry: ogr.Geometry | None, what: str, lines: bool) -> ogr.Geometry | None:
+    """The valid polygons, or lines where they are allowed. Nothing for an empty geometry."""
     if geometry is None or geometry.IsEmpty():
         return None
     geometry = geometry.GetLinearGeometry()
     geometry.FlattenTo2D()
-    if ogr.GT_Flatten(geometry.GetGeometryType()) not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
-        raise fail(f"The {what} must be polygons, but one is a {geometry.GetGeometryName()}.")
+    kind = ogr.GT_Flatten(geometry.GetGeometryType())
+    if lines and kind in (ogr.wkbLineString, ogr.wkbMultiLineString):
+        return geometry
+    if kind not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
+        raise fail(
+            f"The {what} must be {'lines or ' if lines else ''}polygons, but one is a"
+            f" {geometry.GetGeometryName()}."
+        )
     if not geometry.IsValid():
         # Overlapping parts would cancel each other out when they are drawn on the grid.
         geometry = geometry.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"])
     return None if geometry is None or geometry.IsEmpty() else geometry
 
 
+def _widened(geometry: ogr.Geometry, distance: float) -> Iterator[ogr.Geometry]:
+    """Everything at most ``distance`` metres away, part by part: a layer of roads is often one
+    huge shape. The arcs are lines of 3 degrees, at most 0.04 % of the distance too short."""
+    single = ogr.GT_Flatten(geometry.GetGeometryType()) in (ogr.wkbPolygon, ogr.wkbLineString)
+    for part in [geometry] if single else geometry:
+        # The millimetre takes in a cell whose centre is at exactly the distance.
+        wide = part.Buffer(distance + 0.001, 30)
+        if wide is None or wide.IsEmpty():
+            raise RuntimeError("no buffer")
+        yield wide
+
+
 def _to_plane(
-    source: Path, what: str, target: gdal.Dataset, name: str, system: osr.SpatialReference
+    source: Path,
+    what: str,
+    target: gdal.Dataset,
+    name: str,
+    system: osr.SpatialReference,
+    distance: float = 0,
+    lines: bool = False,
+    extent: tuple[float, float, float, float] | None = None,
 ) -> ogr.Layer:
-    """Copies the polygons of a file to a layer in the grid's system. A feature keeps its id."""
+    """Copies the shapes of a file to a layer of polygons in the grid's system.
+
+    Without a distance a feature keeps its id. With one, each part becomes a feature. Shapes too
+    far from ``extent`` to matter are left out: west, east, south, north on the plane."""
     dataset = _open(source, "GPKG", gdal.OF_VECTOR)
     if dataset.GetLayerCount() != 1:
         raise fail(f"The {what} must be one layer, not {dataset.GetLayerCount()}.")
@@ -320,9 +440,14 @@ def _to_plane(
     copy = target.CreateLayer(name, system, ogr.wkbMultiPolygon)
     copy.StartTransaction()
     for feature in layer:
-        geometry = _polygons(feature.GetGeometryRef(), what)
+        geometry = _shape(feature.GetGeometryRef(), what, lines)
         if geometry is None:
             continue
+        if distance == 0 and geometry.GetDimension() == 1:
+            raise fail(
+                f"The {what} have lines. A line has no area, so nothing would be taken out. Set"
+                f" {name}_distance_m to more than 0."
+            )
         geometry.Segmentize(piece)
         try:
             geometry.Transform(transform)
@@ -330,12 +455,39 @@ def _to_plane(
             geometry = None
         if geometry is None or not all(map(math.isfinite, geometry.GetEnvelope())):
             raise fail(f"Some of the {what} lie outside the coordinate system. {ADVICE}")
-        copied = ogr.Feature(copy.GetLayerDefn())
-        copied.SetFID(feature.GetFID())
-        copied.SetGeometryDirectly(ogr.ForceToMultiPolygon(geometry))
-        copy.CreateFeature(copied)
+        if extent is not None and not _near(geometry, extent, distance + 1):
+            continue
+        if distance > 0:
+            try:
+                for wide in _widened(geometry, distance):
+                    _add(copy, wide)
+            except RuntimeError:
+                raise fail(
+                    f"The distance around one of the {what} (feature {feature.GetFID()}) can't be"
+                    " drawn. Repair or remove its shape."
+                ) from None
+        else:
+            _add(copy, geometry, feature.GetFID())
     copy.CommitTransaction()
     return copy
+
+
+def _near(geometry: ogr.Geometry, extent: tuple[float, ...], distance: float) -> bool:
+    west, east, south, north = geometry.GetEnvelope()
+    return (
+        west <= extent[1] + distance
+        and east >= extent[0] - distance
+        and south <= extent[3] + distance
+        and north >= extent[2] - distance
+    )
+
+
+def _add(layer: ogr.Layer, geometry: ogr.Geometry, feature_id: int | None = None) -> None:
+    feature = ogr.Feature(layer.GetLayerDefn())
+    if feature_id is not None:
+        feature.SetFID(feature_id)
+    feature.SetGeometry(ogr.ForceToMultiPolygon(geometry.Clone()))
+    layer.CreateFeature(feature)
 
 
 def _lonlat_extent(path: Path) -> tuple[float, float, float, float]:
@@ -372,6 +524,49 @@ def _landcover(path: Path) -> gdal.Dataset:
             f" {gdal.GetDataTypeName(kind)}. Is it another kind of raster?"
         )
     return raster
+
+
+def _elevation(path: Path) -> gdal.Dataset:
+    raster = _open(path, "GTiff", gdal.OF_RASTER)
+    if raster.RasterCount != 1:
+        raise fail(f"The elevation must have one band, not {raster.RasterCount}.")
+    if raster.GetSpatialRef() is None:
+        raise fail("The elevation has no coordinate system.")
+    band = raster.GetRasterBand(1)
+    if gdal.DataTypeIsComplex(band.DataType):
+        raise fail("The elevation must have heights in metres, but it has complex numbers.")
+    if band.GetUnitType().strip().lower() not in ("", "m", "metre", "metres", "meter", "meters"):
+        raise fail(f"The heights are in {band.GetUnitType()[:20]}. Convert them to metres.")
+    if band.GetScale() not in (None, 1) or band.GetOffset() not in (None, 0):
+        raise fail("The heights are stored with a scale or an offset. Save them as plain metres.")
+    return raster
+
+
+def _pixel(
+    raster: gdal.Dataset, system: osr.SpatialReference, extent: tuple[float, float, float, float]
+) -> float:
+    """The size of a raster's cells on the plane, in metres, in the middle of the regions."""
+    west, east, south, north = extent
+    own = raster.GetSpatialRef().Clone()
+    own.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    _, a, b, _, d, e = raster.GetGeoTransform()
+    try:
+        x, y, _ = osr.CoordinateTransformation(_system("EPSG:4326"), own).TransformPoint(
+            (west + east) / 2, (south + north) / 2
+        )
+        to_plane = osr.CoordinateTransformation(own, system)
+        x0, y0, _ = to_plane.TransformPoint(x, y)
+        x1, y1, _ = to_plane.TransformPoint(x + a, y + d)
+        x2, y2, _ = to_plane.TransformPoint(x + b, y + e)
+    except RuntimeError:
+        raise fail(NO_HEIGHTS) from None
+    size = math.sqrt(abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)))
+    if not (math.isfinite(size) and size > 0):
+        raise fail(NO_HEIGHTS)
+    return size
+
+
+NO_HEIGHTS = "The elevation has no heights where the regions are. Is it a map of another place?"
 
 
 # --- The grid -----------------------------------------------------------------------------
@@ -464,9 +659,24 @@ def within(marked: np.ndarray, reach: float) -> np.ndarray:
     return near
 
 
-def _drawn(layer: ogr.Layer, dataset: gdal.Dataset) -> np.ndarray:
-    """The cells of the raster whose centre is inside the layer's polygons."""
-    gdal.RasterizeLayer(dataset, [1], layer, burn_values=[1])
+def slope_pct(heights: np.ndarray, cell: float) -> np.ndarray:
+    """The slope of each cell but the outer ones, in percent, from its eight neighbours (Horn).
+
+    NaN where one of the nine heights is unknown."""
+    west, east = heights[:, :-2], heights[:, 2:]
+    across = east - west
+    across = across[:-2] + 2 * across[1:-1] + across[2:]
+    down = heights[2:] - heights[:-2]
+    down = down[:, :-2] + 2 * down[:, 1:-1] + down[:, 2:]
+    slope = np.hypot(across, down) * (100 / (8 * cell))
+    slope[np.isnan(heights[1:-1, 1:-1])] = np.nan
+    return slope
+
+
+def _drawn(layers: list[ogr.Layer], dataset: gdal.Dataset) -> np.ndarray:
+    """The cells of the raster whose centre is inside the polygons of any layer."""
+    for layer in layers:
+        gdal.RasterizeLayer(dataset, [1], layer, burn_values=[1])
     return dataset.GetRasterBand(1).ReadAsArray().astype(bool)
 
 
@@ -477,6 +687,7 @@ class Count:
     cells: int = 0
     available: int = 0
     unknown: int = 0
+    unknown_slope: int = 0
 
 
 # --- The run ------------------------------------------------------------------------------
@@ -491,6 +702,9 @@ class Choices:
     unknown_classes: list[int]
     distance: float
     cell: float
+    max_slope: float | None
+    distances: dict[str, float]
+    """Of the layers to keep out."""
 
     @classmethod
     def of(cls, params: dict[str, Any]) -> Choices:
@@ -503,6 +717,8 @@ class Choices:
             unknown_classes=sorted(params["unknown_classes"]),
             distance=float(params.get("settlement_distance_m", defaults["settlement_distance_m"])),
             cell=float(params["cell_m"]),
+            max_slope=float(params["max_slope_pct"]) if "max_slope_pct" in params else None,
+            distances={name: float(params[f"{name}_distance_m"]) for name in KEPT_OUT},
         )
         both = set(choices.classes) & set(choices.unknown_classes)
         if both:
@@ -514,6 +730,30 @@ class Choices:
             )
         return choices
 
+    def check_inputs(self, inputs: dict[str, Path]) -> None:
+        """A setting without its layer would change nothing, and nobody would see it."""
+        if "elevation" in inputs and self.max_slope is None:
+            raise fail(
+                "There is an elevation raster, but no maximum slope. Set max_slope_pct, or leave"
+                " the raster out."
+            )
+        if self.max_slope is not None and "elevation" not in inputs:
+            raise fail(
+                "There is a maximum slope, but no elevation raster to measure it on. Give one, or"
+                " leave max_slope_pct empty."
+            )
+        for name, distance in self.distances.items():
+            if distance > 0 and name not in inputs:
+                raise fail(
+                    f"There is a distance to {KEPT_OUT[name]}, but no such layer. Give the layer,"
+                    f" or set {name}_distance_m to 0."
+                )
+
+    @property
+    def measures(self) -> bool:
+        """Whether anything depends on distances on the plane."""
+        return self.distance > 0 or self.max_slope is not None or any(self.distances.values())
+
 
 class Counter:
     """Goes through the blocks and counts the cells of each region."""
@@ -524,16 +764,19 @@ class Counter:
         system: osr.SpatialReference,
         landcover: gdal.Dataset,
         regions: ogr.Layer,
-        excluded: ogr.Layer | None,
+        kept_out: list[ogr.Layer],
+        elevation: gdal.Dataset | None,
+        pixel: float,
         choices: Choices,
     ) -> None:
         self.grid = grid
         self.regions = regions
-        self.excluded = excluded
+        self.kept_out = kept_out
         self.choices = choices
         self.counts: dict[int, Count] = {}
         self.found: set[int] = set()
         self.settlement_seen = False
+        self.slope_seen = False
         # Cells around a block from which a settlement can still reach into it.
         self.margin = math.floor(choices.distance / choices.cell + 1e-9)
         margin = self.margin
@@ -557,6 +800,24 @@ class Counter:
             dstNodata=UNKNOWN,
             warpMemoryLimit=64,
         )
+        # The heights on the same grid, with the one cell around it that a slope needs.
+        self.heights = elevation and gdal.Warp(
+            "",
+            elevation,
+            format="VRT",
+            dstSRS=system,
+            outputBounds=grid.bounds(-1, -1, grid.columns + 2, grid.rows + 2),
+            xRes=choices.cell,
+            yRes=choices.cell,
+            resampleAlg="average" if pixel < 0.99 * choices.cell else "bilinear",
+            overviewLevel="NONE",
+            errorThreshold=0,
+            outputType=gdal.GDT_Float32,
+            workingType=gdal.GDT_Float32,
+            dstNodata=math.nan,
+            warpMemoryLimit=64,
+            options=["-novshift"],
+        )
         self._memory = ogr.GetDriverByName("MEM").CreateDataSource("")
         self._system = system
 
@@ -579,18 +840,44 @@ class Counter:
                 reach = self.choices.distance / self.choices.cell
                 available &= ~within(settlement, reach)[inner]
         unknown = np.isin(inside, [UNKNOWN, *self.choices.unknown_classes])
-        if self.excluded is not None:
+        if self.kept_out:
             window = (block.column, block.row, block.columns, block.rows)
-            self.excluded.SetSpatialFilterRect(*self.grid.bounds(*window))
-            available &= ~_drawn(self.excluded, self.grid.dataset(*window))
+            for layer in self.kept_out:
+                layer.SetSpatialFilterRect(*self.grid.bounds(*window))
+            available &= ~_drawn(self.kept_out, self.grid.dataset(*window))
+        unknown_slope = None
+        if self.heights is not None:
+            gentle, unknown_slope = self._slopes(block)
+            available &= gentle
         any_region = np.zeros_like(available)
         for feature_id, rows, columns, mask in self._regions_in(block):
             count = self.counts[feature_id]
             count.cells += int(np.count_nonzero(mask))
             count.available += int(np.count_nonzero(available[rows, columns] & mask))
             count.unknown += int(np.count_nonzero(unknown[rows, columns] & mask))
+            if unknown_slope is not None:
+                without = int(np.count_nonzero(unknown_slope[rows, columns] & mask))
+                count.unknown_slope += without
+                self.slope_seen |= without < np.count_nonzero(mask)
             any_region[rows, columns] |= mask
         self.found.update(np.unique(inside[any_region & ~unknown]).tolist())
+
+    def _slopes(self, block: Block) -> tuple[np.ndarray, np.ndarray]:
+        """Where the slope is at most the limit, and where it is unknown."""
+        gentle = np.empty((block.rows, block.columns), dtype=bool)
+        unknown = np.empty_like(gentle)
+        for top in range(0, block.rows, STRIP):
+            rows = min(STRIP, block.rows - top)
+            # The ring around the raster makes the cell above and left of the block its first.
+            heights = self.heights.GetRasterBand(1).ReadAsArray(
+                block.column, block.row + top, block.columns + 2, rows + 2
+            )
+            heights[~np.isfinite(heights)] = np.nan
+            slope = slope_pct(heights, self.choices.cell)
+            # Heights have about seven digits: a slope of just the limit stays within it.
+            gentle[top : top + rows] = slope <= self.choices.max_slope + 1e-3
+            unknown[top : top + rows] = np.isnan(slope)
+        return gentle, unknown
 
     def _regions_in(self, block: Block) -> Iterator[tuple[int, slice, slice, np.ndarray]]:
         """Each region with cells in the block: one by one, because regions may overlap."""
@@ -610,7 +897,7 @@ class Counter:
             alone = ogr.Feature(one.GetLayerDefn())
             alone.SetGeometry(feature.GetGeometryRef())
             one.CreateFeature(alone)
-            mask = _drawn(one, grid.dataset(left, top, right - left, bottom - top))
+            mask = _drawn([one], grid.dataset(left, top, right - left, bottom - top))
             self._memory.DeleteLayer(0)
             yield (
                 feature.GetFID(),
@@ -631,14 +918,15 @@ def run(job: karta_tool.Job) -> None:
     gdal.SetConfigOption("OSR_DEFAULT_AXIS_MAPPING_STRATEGY", "TRADITIONAL_GIS_ORDER")
 
     choices = Choices.of(job.params)
+    choices.check_inputs(job.inputs)
     job.progress(0, "Reading the regions")
     extent = _lonlat_extent(job.inputs["regions"])
     system = equal_area_system(job.params["crs"], extent)
-    off = stretch(system, extent) if choices.distance > 0 else 0.0
+    off = stretch(system, extent) if choices.measures else 0.0
     if off > MAX_STRETCH:
         raise fail(
-            f"Distances are up to {off:.0%} wrong in {job.params['crs']} here, so the distance to"
-            " settlement would be too. Write auto as the coordinate system"
+            f"Distances are up to {off:.0%} wrong in {job.params['crs']} here, so distances and"
+            " slopes would be too. Write auto as the coordinate system"
             + (
                 ", and split the regions into smaller parts."
                 if job.params["crs"] == "auto"
@@ -646,6 +934,10 @@ def run(job: karta_tool.Job) -> None:
             )
         )
     landcover = _landcover(job.inputs["landcover"])
+    elevation, pixel = None, 0.0
+    if "elevation" in job.inputs:
+        elevation = _elevation(job.inputs["elevation"])
+        pixel = _pixel(elevation, system, extent)
 
     plane = gdal.GetDriverByName("GPKG").Create(
         str(job.folder / "plane.gpkg"), 0, 0, 0, gdal.GDT_Unknown
@@ -653,11 +945,15 @@ def run(job: karta_tool.Job) -> None:
     regions = _to_plane(job.inputs["regions"], "regions", plane, "regions", system)
     if regions.GetFeatureCount() == 0:
         raise fail("The regions have no shapes.")
-    excluded = None
-    if "excluded_areas" in job.inputs:
-        excluded = _to_plane(
-            job.inputs["excluded_areas"], "excluded areas", plane, "excluded", system
-        )
+    kept_out = []
+    around = regions.GetExtent()
+    for name, what in KEPT_OUT.items():
+        if name in job.inputs:
+            job.progress(0.05, f"Reading the {what}")
+            distance = choices.distances[name]
+            lines = name in WITH_LINES
+            source = job.inputs[name]
+            kept_out.append(_to_plane(source, what, plane, name, system, distance, lines, around))
 
     grid = Grid.around(regions, choices.cell)
     if math.ceil(grid.rows / BLOCK) * math.ceil(grid.columns / BLOCK) > 1_000_000:
@@ -672,7 +968,7 @@ def run(job: karta_tool.Job) -> None:
             " or fewer regions."
         )
 
-    counter = Counter(grid, system, landcover, regions, excluded, choices)
+    counter = Counter(grid, system, landcover, regions, kept_out, elevation, pixel, choices)
     counter.counts = {feature.GetFID(): Count() for feature in regions}
     for number, block in enumerate(blocks):
         job.progress(0.1 + 0.8 * number / len(blocks), "Counting cells")
@@ -680,6 +976,8 @@ def run(job: karta_tool.Job) -> None:
     counts = counter.counts.values()
     if any(count.cells for count in counts):
         _check_classes(counter, choices)
+        if elevation is not None and not counter.slope_seen:
+            raise fail(NO_HEIGHTS)
 
     job.progress(0.9, "Writing the result")
     small, unknown, replaced = _write(job, regions, counter, choices)
@@ -693,14 +991,25 @@ def run(job: karta_tool.Job) -> None:
         "unknown_classes": choices.unknown_classes,
         "cell_m": choices.cell,
         "crs": job.params["crs"] if job.params["crs"].lower() != "auto" else system.ExportToProj4(),
-        "excluded_areas": excluded is not None,
+        "max_slope_pct": choices.max_slope,
+        "elevation_cell_m": round(pixel, 1) if elevation is not None else None,
     }
-    if excluded is None:
-        job.note("No excluded areas were given, so protected land counts as available.")
-    if unknown:
+    for name in KEPT_OUT:
+        job.used[name] = name in job.inputs
+        job.used[f"{name}_distance_m"] = choices.distances[name]
+    absent = [] if elevation is not None else ["steep land"]
+    absent += [what for name, what in KEPT_OUT.items() if name not in job.inputs]
+    if absent:
         job.note(
-            f"{_named(unknown)}: more than 1 % of the land cover is unknown and counts as"
-            " unavailable, so the result is too low."
+            f"Not given, so not taken out: {', '.join(absent)}. Where there is any, the result is"
+            " too high."
+        )
+    kinds = [kind for kind, where in unknown.items() if where]
+    if kinds:
+        names = list(dict.fromkeys(name for kind in kinds for name in unknown[kind]))
+        job.note(
+            f"{_named(names)}: more than 1 % of the {' or the '.join(kinds)} is unknown and"
+            " counts as unavailable, so the result is too low."
         )
     if small:
         job.note(f"{_named(small)}: smaller than a cell, so there is no result. Use smaller cells.")
@@ -711,6 +1020,11 @@ def run(job: karta_tool.Job) -> None:
         )
     elif off > 0.02:
         job.note(f"Distances are up to {off:.0%} wrong in this coordinate system.")
+    if pixel > 1.5 * choices.cell:
+        job.note(
+            f"The elevation has cells of about {pixel:.0f} m, larger than the grid's"
+            f" {choices.cell:g} m. It misses short steep slopes, so the result can be too high."
+        )
     if replaced and len(job.notes) < karta_tool.NOTES:
         job.note(f"The regions had these fields already; they were replaced: {_listed(replaced)}.")
 
@@ -739,9 +1053,9 @@ def _named(names: list[str]) -> str:
 
 def _write(
     job: karta_tool.Job, plane: ogr.Layer, counter: Counter, choices: Choices
-) -> tuple[list[str], list[str], list[str]]:
-    """The regions with the numbers. Gives those without a cell, with unknown land cover, and
-    the fields that were replaced."""
+) -> tuple[list[str], dict[str, list[str]], list[str]]:
+    """The regions with the numbers. Gives those without a cell, those where much is unknown (by
+    what that is), and the fields that were replaced."""
     source = _open(job.inputs["regions"], "GPKG", gdal.OF_VECTOR)
     layer = source.GetLayer(0)
     definition = layer.GetLayerDefn()
@@ -773,7 +1087,8 @@ def _write(
     for name, kind in added.items():
         result.CreateField(ogr.FieldDefn(name, OUTPUT_TYPES[kind]))
 
-    small, unknown = [], []
+    small: list[str] = []
+    unknown: dict[str, list[str]] = {"land cover": [], "slope": []}
     square_km = choices.cell**2 / 1e6
     result.StartTransaction()
     for feature in layer:
@@ -802,7 +1117,11 @@ def _write(
                 copy["unknown_pct"] = 100 * count.unknown / count.cells
                 copy["p_nom_max_mw"] = available * choices.mw_per_km2
                 if count.unknown > 0.01 * count.cells:
-                    unknown.append(name)
+                    unknown["land cover"].append(name)
+                if counter.heights is not None:
+                    copy["unknown_slope_pct"] = 100 * count.unknown_slope / count.cells
+                    if count.unknown_slope > 0.01 * count.cells:
+                        unknown["slope"].append(name)
         result.CreateFeature(copy)
     result.CommitTransaction()
     target.Close()
