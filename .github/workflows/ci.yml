@@ -45,3 +45,14 @@ jobs:
         run: |
           docker run --rm --user 0 -v "$PWD:/tools:ro" karta-tool-available-land sh -c \
             "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: available-land/compare/with_atlite.py
+      - name: The same land as atlite, on places made up for it
+        run: |
+          set -o pipefail
+          mkdir places
+          docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
+            karta-tool-available-land python3 available-land/compare/places.py made-up places
+          available-land/compare/run-tool.sh places
+          uv run --no-project available-land/compare/with_atlite.py places --strict | tee -a "$GITHUB_STEP_SUMMARY"
