@@ -56,7 +56,7 @@ The first tool is `available-land`: how much land in each region could hold wind
 
 - Work on a branch and open a pull request. `main` stays releasable. Squash merges.
 - **Ask the owner before:** a release or tag, making anything public, a new data source, a changed default, a renamed name, and anything on the demo server.
-- Each tool has its own version and changelog. A release publishes its image for amd64 and arm64 with attestations. Give people the image by its digest.
+- All tools share one version, one changelog (`CHANGELOG.md`) and one image, `ghcr.io/mikoding9/karta-energy`. Each `tool.py` names that version. A release publishes the image for amd64 and arm64 with attestations. Give people the image by its digest.
 - Never print or commit passwords, keys or the contents of `.env`.
 - Report failures as they are, with their output. Say what was not checked.
 - The owner's current plan is in `.idea/plan.md` on their machine, if there is one. It is not in the repository.

@@ -10,5 +10,5 @@ updates:
       actions:
         patterns: ["*"]
   - package-ecosystem: docker
-    directories: [/available-land]
+    directories: [/available-land, /.github/tools]
     schedule: { interval: weekly, day: monday }
