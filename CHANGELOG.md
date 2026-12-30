@@ -2,7 +2,7 @@
 
 All tools share one version. The tools are experimental.
 
-## 0.2.0 (not released)
+## 0.2.0
 
 **Needs Karta 0.15.0 or later:** the tools speak its new protocol, OGC API - Processes 1.0. `deploy/compose.karta-energy.yaml` adds them to a Karta that you host yourself.
 
