@@ -170,6 +170,13 @@ jobs:
           manifest-path: pypsa-eur/pixi.toml
           environments: default
           cache: true
+      # Data of a run that failed, so that the next one doesn't download it again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pypsa-eur/data
+          key: pypsa-eur-data-${{ github.run_id }}
+          restore-keys: pypsa-eur-data-
+      - run: git -C pypsa-eur checkout -- data
       - name: Solve its own test, and check the cost it should have
         working-directory: pypsa-eur
         env:
@@ -178,11 +185,17 @@ jobs:
         run: |
           solve() {
             pixi run --environment default snakemake -call results/test-elec/networks/solved_2050.nc \
-              --configfile config/test/config.electricity.yaml "$@"
+              --configfile config/test/config.electricity.yaml \
+              ../available-land/in-pypsa-eur/sources.yaml "$@"
           }
           # What it would do, before anything is downloaded.
           solve --dry-run --quiet rules
           solve
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: failure()
+        with:
+          path: pypsa-eur/data
+          key: pypsa-eur-data-${{ github.run_id }}
       # None of our code runs in this job: a mistake in it must not cost the download again.
       - name: Size of what is kept, and of all
         if: ${{ !cancelled() }}
@@ -262,7 +275,8 @@ jobs:
           # Another cost is what this is about.
           echo "solving: {check_objective: {enable: false}}" > other-cost.yaml
           pixi run --environment default snakemake -call results/test-elec/networks/solved_2050.nc \
-            --configfile config/test/config.electricity.yaml other-cost.yaml \
+            --configfile config/test/config.electricity.yaml \
+            ../available-land/in-pypsa-eur/sources.yaml other-cost.yaml \
             --allowed-rules solve_network
       - name: What changed
         run: |
