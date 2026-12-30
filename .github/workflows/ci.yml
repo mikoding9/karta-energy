@@ -45,6 +45,15 @@ jobs:
         run: |
           docker run --rm --user 0 -v "$PWD:/tools:ro" karta-tool-available-land sh -c \
             "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"
+
+  atlite:
+    name: available-land (compared with atlite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           cache-dependency-glob: available-land/compare/with_atlite.py

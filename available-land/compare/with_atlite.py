@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["atlite==0.8.0", "geopandas", "rasterio", "shapely>=2"]
+# dependencies = ["atlite==0.8.0", "geopandas", "pyproj", "rasterio", "shapely>=2"]
 #
 # [tool.uv]
 # exclude-newer = "2026-12-30T00:00:00Z"
@@ -24,10 +24,9 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from atlite.gis import ExclusionContainer, shape_availability
-from rasterio.enums import Resampling
+from pyproj import Transformer
 from rasterio.features import geometry_mask
 from rasterio.transform import from_origin
-from rasterio.vrt import WarpedVRT
 from shapely.geometry import box
 
 CELL = 100
@@ -44,26 +43,25 @@ def on_plane(path: Path, crs: str) -> gpd.GeoDataFrame:
 
 
 def exact_landcover(source: Path, target: Path, crs: str, bounds: tuple) -> None:
-    """The land cover on the grid, each cell looked up at its exact place."""
+    """The land cover on the grid: each cell has the value at its centre, calculated here."""
     west, south, east, north = bounds
-    transform = from_origin(west, north, CELL, CELL)
-    with (
-        rasterio.open(source) as raster,
-        WarpedVRT(
-            raster,
-            crs=crs,
-            transform=transform,
-            width=round((east - west) / CELL),
-            height=round((north - south) / CELL),
-            resampling=Resampling.nearest,
-            tolerance=0,
-            nodata=255,
-        ) as grid,
-    ):
-        profile = {"driver": "GTiff", "count": 1, "dtype": "uint8", "nodata": 255}
-        profile |= {"crs": crs, "transform": transform, "compress": "deflate", "tiled": True}
-        with rasterio.open(target, "w", width=grid.width, height=grid.height, **profile) as out:
-            out.write(grid.read(1), 1)
+    columns, rows = round((east - west) / CELL), round((north - south) / CELL)
+    x = west + (np.arange(columns) + 0.5) * CELL
+    grid = np.full((rows, columns), 255, dtype=np.uint8)
+    with rasterio.open(source) as raster:
+        values, to_place = raster.read(1), ~raster.transform
+        to_raster = Transformer.from_crs(crs, raster.crs, always_xy=True)
+    for row in range(rows):
+        y = np.full(columns, north - (row + 0.5) * CELL)
+        column_at, row_at = to_place * to_raster.transform(x, y)
+        column_at, row_at = np.floor(column_at).astype(int), np.floor(row_at).astype(int)
+        inside = (column_at >= 0) & (column_at < values.shape[1])
+        inside &= (row_at >= 0) & (row_at < values.shape[0])
+        grid[row, inside] = values[row_at[inside], column_at[inside]]
+    profile = {"driver": "GTiff", "count": 1, "dtype": "uint8", "nodata": 255, "crs": crs}
+    profile |= {"transform": from_origin(west, north, CELL, CELL), "compress": "deflate"}
+    with rasterio.open(target, "w", width=columns, height=rows, **profile) as out:
+        out.write(grid, 1)
 
 
 def excluder(place: Path, used: dict, crs: str, raster: Path, step: str) -> ExclusionContainer:
