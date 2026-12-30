@@ -2,7 +2,7 @@
 """Makes the places for the comparison with atlite. Runs in the tool's image, for its GDAL.
 
 python3 places.py made-up FOLDER
-python3 places.py real FOLDER LANDCOVER BORDERS
+python3 places.py real FOLDER LANDCOVER BORDERS COUNTRY
 
 Only the second reads real data: the Copernicus Global Land Cover map of 2019 (CC BY 4.0,
 https://doi.org/10.5281/zenodo.3939050; read piece by piece, never whole) and the borders of
@@ -127,17 +127,17 @@ def made_up(folder: Path) -> None:
 # --- Real ---------------------------------------------------------------------------------
 
 
-def real(folder: Path, landcover: str, borders: str) -> None:
+def real(folder: Path, landcover: str, borders: str, country: str) -> None:
     gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     gdal.SetConfigOption("GDAL_HTTP_MAX_RETRY", "5")
     gdal.SetConfigOption("GDAL_HTTP_RETRY_DELAY", "5")
+    name, crs = COUNTRIES[country]
     world = gdal.Open(landcover)
     left, width, _, top, _, height = world.GetGeoTransform()
     countries = gdal.OpenEx(borders, gdal.OF_VECTOR)
     for feature in countries.GetLayer(0):
-        if feature["ADM0_A3"] not in COUNTRIES:
+        if feature["ADM0_A3"] != country:
             continue
-        name, crs = COUNTRIES[feature["ADM0_A3"]]
         shape = ogr.Geometry(ogr.wkbMultiPolygon)
         for part in ogr.ForceToMultiPolygon(feature.GetGeometryRef().Clone()):
             west, east, south, north = part.GetEnvelope()
@@ -160,9 +160,8 @@ def real(folder: Path, landcover: str, borders: str) -> None:
             str(place / "landcover.tif"), world, srcWin=window, creationOptions=options
         ).Close()
         print(f"{name}: {window[2]} by {window[3]} cells of the map", flush=True)
-    missing = {name for name, _ in COUNTRIES.values()} - {p.name for p in folder.iterdir()}
-    if missing:
-        sys.exit(f"Not among the borders: {', '.join(sorted(missing))}")
+        return
+    sys.exit(f"{country} isn't among the borders.")
 
 
 if __name__ == "__main__":

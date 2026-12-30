@@ -31,7 +31,7 @@ from shapely.geometry import box
 
 CELL = 100
 LAYERS = ("nature", "water", "roads", "excluded_areas")
-STEPS = ("as PyPSA", "circles", "towns outside", "exact")
+STEPS = ("as PyPSA", "circles", "land around", "exact")
 
 
 def on_plane(path: Path, crs: str) -> gpd.GeoDataFrame:
@@ -120,7 +120,7 @@ def compare(place: Path, technology: str) -> list[dict]:
         for step in STEPS:
             raster = exact if step == "exact" else place / "landcover.tif"
             container = excluder(place, used, crs, raster, step)
-            wide = margin if step in ("towns outside", "exact") else 0
+            wide = margin if step in ("land around", "exact") else 0
             row[step] = count(shape, container, wide)
         rows.append(row)
         print(row, file=sys.stderr, flush=True)
@@ -134,7 +134,7 @@ def main() -> int:
         for params in sorted(place.glob("*.params.json")):
             rows += compare(place, params.name.removesuffix(".params.json"))
     print("atlite against the tool. The last column is in cells of 0.01 km2.\n")
-    print("| Place | Technology | Tool, km2 | As PyPSA | Circles | Towns outside | Exact |")
+    print("| Place | Technology | Tool, km2 | As PyPSA | Circles | Land around | Exact |")
     print("|---|---|--:|--:|--:|--:|--:|")
     for row in rows:
         where = row["place"] + ("" if row["region"] == row["place"] else f" {row['region']}")

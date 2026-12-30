@@ -11,11 +11,16 @@ concurrency:
   group: compare
 
 jobs:
-  countries:
-    name: Netherlands, Switzerland, Greece, Kenya
+  country:
+    name: ${{ matrix.country }}
+    strategy:
+      fail-fast: false
+      matrix:
+        country: [NLD, CHE, GRC, KEN]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
+      COUNTRY: ${{ matrix.country }}
       # Copernicus Global Land Cover, 2019, 100 m. CC BY 4.0. https://doi.org/10.5281/zenodo.3939050
       LANDCOVER: https://zenodo.org/api/records/3939050/files/PROBAV_LC100_global_v3.0.1_2019-nrt_Discrete-Classification-map_EPSG-4326.tif/content
       # Natural Earth, 1:10m, public domain. 4.9 MB.
@@ -24,14 +29,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the image
         run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
-      - name: Get the borders, and the land cover of the countries
+      - name: Get the borders, and the land cover of the country
         run: |
           mkdir places
           curl -fsSL --retry 3 -o borders.zip "$BORDERS"
           sha256sum borders.zip
           docker run --rm --user "$(id -u)" -v "$PWD:/repo" -w /repo karta-tool-available-land \
             python3 available-land/compare/places.py real places "/vsicurl/$LANDCOVER" \
-            /vsizip/borders.zip/ne_10m_admin_0_countries.shp
+            /vsizip/borders.zip/ne_10m_admin_0_countries.shp "$COUNTRY"
           du -h places/*/landcover.tif
       - name: Run the tool
         run: available-land/compare/run-tool.sh places
