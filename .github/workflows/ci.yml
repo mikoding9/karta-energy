@@ -65,3 +65,32 @@ jobs:
             karta-tool-available-land python3 available-land/compare/places.py made-up places
           available-land/compare/run-tool.sh places
           uv run --no-project available-land/compare/with_atlite.py places --strict | tee -a "$GITHUB_STEP_SUMMARY"
+
+  pypsa:
+    name: available-land (into a PyPSA model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: available-land/example/model.py
+      - name: From the land to a solved model
+        run: |
+          set -o pipefail
+          mkdir place
+          docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
+            karta-tool-available-land python3 available-land/example/place.py place
+          docker run --rm --network none --user "$(id -u)" -v "$PWD/place:/data" -w /data \
+            karta-tool-available-land python3 /app/tool.py run --input regions=regions.gpkg \
+            --input landcover=landcover.tif --params params.json --out result.gpkg
+          python3 available-land/to_pypsa.py place/result.gpkg --region-field name \
+            --carrier onwind --out place/limits.csv
+          uv run --no-project available-land/example/model.py place/limits.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The same as by hand
+        run: >-
+          LIMITS="$PWD/place/limits.csv" uv run --no-project --with pypsa==1.4.0 --with pytest
+          --exclude-newer 2026-12-30T00:00:00Z python -m pytest -p no:cacheprovider
+          available-land/example

@@ -104,7 +104,39 @@ Any raster with one band works, if you know its unit. Two free sources for the w
 - **Download by hand, in a browser.** The terms of both forbid robots and other automatic access. The tool never downloads anything itself.
 - **Name the source on your map.** Both ask for a set text, which their terms of use give. The result is made from their data, so it needs the credit too.
 
+The wind raster we tried doesn't say its unit, so `resource_unit` is empty. It is metres per second.
+
+We checked one real run: Switzerland, with the wind speed at 100 m of the Global Wind Atlas 4.0 and the default values. The land that is left has 5.16 m/s on average. A separate calculation, which looked up each cell without the tool's code, gave the same land and the same average within 0.002 %.
+
 Give a wind raster to a run for wind, and a solar raster to a run for solar. The tool can't tell them apart.
+
+## Into a PyPSA model
+
+[`to_pypsa.py`](to_pypsa.py) writes the result as a table with the columns `bus`, `carrier` and `p_nom_max`, in MW. It reads the file the tool wrote, or the layer exported from Karta as GeoPackage. It needs Python 3.11 and nothing else:
+
+```sh
+python3 available-land/to_pypsa.py result.gpkg --region-field name --carrier onwind --out limits.csv
+```
+
+- **The names must match.** The region's name has to be that of a bus in the model, and the carrier has to be the model's own word for it.
+- **It stops when a region has no result**, or when two share a name. An empty limit could mean "no limit" in a model.
+
+[`example/model.py`](example/model.py) shows the rest. Its function `set_limits` puts the table into a PyPSA network that you have already. The example has three made-up regions, with 100 MW to supply in C. Wind costs the same everywhere and blows best in A:
+
+| Region | Limit, MW | Built without limits, MW | Built with limits, MW |
+|---|--:|--:|--:|
+| A | 120 | 200 | 120 |
+| B | 90 | 0 | 90 |
+| C | 300 | 0 | 16 |
+| Cost | | 20,000 | 22,600 |
+
+The numbers were worked out by hand first, and every change to the tool is checked against them, from the land cover to the solved model.
+
+What to know before you use it:
+
+- **PyPSA-Eur and PyPSA-Earth calculate these limits themselves** and pass them on in files of their own. The table doesn't replace those files. Put it into the network after it is built and before it is solved. We haven't tried this with either of them.
+- **A model that splits a region into several classes of wind or sun is refused.** One limit can't be divided between them.
+- **A limit below what stands there now is refused** (`p_nom_min`).
 
 ## Compared with atlite
 

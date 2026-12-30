@@ -6,6 +6,7 @@
 - New optional input `elevation`, with the setting `max_slope_pct`. It has no default.
 - New output field `unknown_slope_pct`. It is empty without `elevation`.
 - New optional input `resource`, a raster of wind or sun, with the output fields `resource_mean` and `unknown_resource_pct`: the average over the available land.
+- New script `to_pypsa.py`: writes the result as a table of limits for a PyPSA model. `example` has a small model that uses it.
 - One note now names every layer that wasn't given. It replaces the note about excluded areas.
 
 - The README has a comparison with atlite in four countries. It corrects the earlier claim that PyPSA's settings give 0.4 to 0.9 % more land for wind: it was 0.5 to 22 %.
