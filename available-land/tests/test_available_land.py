@@ -512,6 +512,23 @@ def test_many_roads_in_one_shape(place: Place) -> None:
     assert place.run(roads_distance_m=60)["A"]["available_km2"] == pytest.approx(96.04)
 
 
+@pytest.mark.parametrize("name", ["water", "roads"])
+def test_lines_and_areas_in_one_layer(place: Place, name: str) -> None:
+    # Two columns beside the line. A square of 100 cells in the corner of the region, and the 10
+    # cells beside each of its two sides that face inwards.
+    shapes = {"line": line((50, -20), (50, 120)), "area": box(0, 0, 10, 10)}
+    place.vector(name, shapes, epsg=3035)
+    found = place.run(**{f"{name}_distance_m": 60})["A"]
+    assert found["available_km2"] == pytest.approx(100 - 2 - 1.2)
+    # Without a distance the line would be lost, so the whole layer is refused.
+    fails(place, f"The {name} have lines.")
+
+
+def test_no_setting_has_the_name_of_an_input() -> None:
+    inputs = {entry["name"] for entry in tool.MANIFEST["inputs"]}
+    assert not inputs & set(tool.MANIFEST["params"]["properties"])
+
+
 def test_every_rule_at_once_has_room_for_its_notes(place: Place) -> None:
     place.vector("regions", {"A": box(0, 0, 100, 100), "t": box(1.1, 1.1, 1.2, 1.2)}, area_km2=1.0)
     place.raster(land()[:, :60])
