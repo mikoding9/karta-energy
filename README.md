@@ -35,6 +35,11 @@ Saved recipes with `available-land` keep working, and keep their numbers.
 
 - **Memory:** the tool may use 1 GB, for one run at a time. `KARTA_ENERGY_MEMORY` and `KARTA_ENERGY_RUNS` change that.
 - **Disk:** files in the making need space. A run with 500,000 roads took 2.5 GB.
+- **Karta says that your regions aren't areas?** Karta up to 0.15.0 does that with a GeoJSON file that has both Polygon and MultiPolygon shapes. Convert the file with GDAL, and upload the result as a new layer:
+
+  ```sh
+  ogr2ogr -nlt MULTIPOLYGON regions.gpkg regions.geojson
+  ```
 - **Tools of your own:** if you set `KARTA_TOOLS` yourself, add `available-land=http://karta-energy:8080` to it.
 
 ### Without Karta
