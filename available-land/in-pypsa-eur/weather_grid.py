@@ -20,15 +20,16 @@ from atlite.gis import ExclusionContainer, shape_availability, shape_availabilit
 from shapely.geometry import box
 
 STEP = 0.25
-"""Degrees, of ERA5. The place of the grid is that of PyPSA-Eur's test, in its settings."""
+"""Degrees, of ERA5. The centres of its cells are at whole multiples."""
 CARRIERS = ("onwind", "solar", "solar-hsat")
 
 
 def main(model: Path, folder: Path) -> int:
     renewable = yaml.safe_load((model / "config/config.default.yaml").read_text())["renewable"]
-    test = yaml.safe_load((model / "config/test/config.electricity.yaml").read_text())["atlite"]
-    cutout = test["cutouts"][test["default_cutout"]]
-    west, east, south, north = *cutout["x"], *cutout["y"]
+    regions = gpd.read_file(model / "resources/test-elec/onshore_regions.geojson")
+    west, south, east, north = regions.to_crs(4326).total_bounds
+    west, south = np.floor(np.array([west, south]) / STEP - 1) * STEP
+    east, north = np.ceil(np.array([east, north]) / STEP + 1) * STEP
     xs, ys = np.arange(west, east + STEP / 2, STEP), np.arange(north, south - STEP / 2, -STEP)
     grid = rasterio.Affine(STEP, 0, west - STEP / 2, 0, -STEP, north + STEP / 2)
     half = STEP / 2
@@ -38,7 +39,6 @@ def main(model: Path, folder: Path) -> int:
 
     [corine] = (model / "data").glob("corine/**/corine.tif")
     [natura] = (model / "data").glob("natura/**/natura.tiff")
-    regions = gpd.read_file(model / "resources/test-elec/onshore_regions.geojson")
     regions = regions.set_index("name").geometry.to_crs(3035)
     theirs = pd.read_csv(folder / "theirs.csv").set_index(["carrier", "bus"])["p_nom_max"]
     print("| Region | Carrier | Cells, MW | Over the weather grid, MW | Change | PyPSA-Eur, MW |")
