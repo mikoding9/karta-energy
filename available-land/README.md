@@ -166,7 +166,7 @@ Where the difference comes from, step by step:
 
 For solar there is no distance to settlement, so only the last two apply.
 
-Every change to the tool is compared again on made-up places, with nature, water and roads too, and must give the same cells. The maximum slope isn't compared, because atlite has no rule for it. The four countries run by hand, on GitHub: `Compare with atlite`. The scripts are in [`compare`](compare).
+Every change to the tool is compared again on made-up places, with nature, water and roads too, and must give the same cells. The maximum slope isn't compared, because atlite has no rule for it. The four countries run by hand, on GitHub: `Compare on real places`. The scripts are in [`compare`](compare).
 
 Data: [Copernicus Global Land Cover](https://doi.org/10.5281/zenodo.3939050) 2019, 100 m, CC BY 4.0. Borders from [Natural Earth](https://www.naturalearthdata.com/), 1:10m, public domain, without the Caribbean part of the Netherlands.
 
