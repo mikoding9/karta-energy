@@ -16,7 +16,7 @@ See it on a map: [Room for wind and solar in France](https://demo.kartacms.com/m
 
 You need a Karta that you host yourself, 0.15.0 or later, with `karta-worker`, and Docker 28 or later.
 
-1. **Get the image.** Released images are listed on the [releases page](https://github.com/mikoding9/karta-energy/releases), each with its digest. As long as there is none, build it yourself, on the machine where Karta runs:
+1. **Choose the image.** Take the newest one from the [releases page](https://github.com/mikoding9/karta-energy/releases), with its digest. Or build it yourself, on the machine where Karta runs, and use the name `karta-energy`:
 
    ```sh
    docker build -f available-land/Dockerfile -t karta-energy .
@@ -27,10 +27,8 @@ You need a Karta that you host yourself, 0.15.0 or later, with `karta-worker`, a
 
    ```sh
    COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml
-   KARTA_ENERGY_IMAGE=karta-energy
+   KARTA_ENERGY_IMAGE=ghcr.io/mikoding9/karta-energy:X.Y.Z@sha256:...
    ```
-
-   For a released image, write its full name with the digest: `ghcr.io/mikoding9/karta-energy:X.Y.Z@sha256:...`.
 4. **Run `docker compose up -d`.** The tool is then a step that you can choose when you make a layer with a recipe.
 
 Saved recipes with `available-land` keep working, and keep their numbers.
