@@ -290,3 +290,5 @@ jobs:
           set -o pipefail
           pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
             python available-land/compare/with_atlite.py belgium/places --strict | tee -a "$GITHUB_STEP_SUMMARY"
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/in-pypsa-eur/weather_grid.py pypsa-eur belgium | tee -a "$GITHUB_STEP_SUMMARY"
