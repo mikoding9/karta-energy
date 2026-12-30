@@ -4,6 +4,8 @@ All tools share one version. The tools are experimental.
 
 ## 0.2.0 (not released)
 
+**Needs Karta 0.15.0 or later:** the tools speak its new protocol, OGC API - Processes 1.0. `deploy/compose.karta-energy.yaml` adds them to a Karta that you host yourself.
+
 ### available-land
 
 - New optional inputs `nature`, `water` and `roads`, each with a distance: `nature_distance_m`, `water_distance_m`, `roads_distance_m`. `excluded_areas` has one too: `excluded_areas_distance_m`.

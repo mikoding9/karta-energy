@@ -178,14 +178,7 @@ Build the image, from the root of the repository:
 docker build -f available-land/Dockerfile -t karta-tool-available-land .
 ```
 
-**With Karta**, in the `.env` of your Karta installation, then `docker compose up -d`. The Compose file comes with Karta:
-
-```sh
-COMPOSE_FILE=deploy/compose.yaml:deploy/compose.tool-available-land.yaml
-KARTA_TOOL_AVAILABLE_LAND_IMAGE=karta-tool-available-land
-```
-
-It needs Docker 28 or newer, for a network without a way out.
+**With Karta:** see [Add it to your Karta](../README.md#add-it-to-your-karta).
 
 **Without Karta**, on files in the current folder. `p.json` is, for example, `{"technology": "onshore_wind", "region_field": "name"}`:
 
