@@ -1,6 +1,7 @@
-# Compares available-land with atlite on four real countries. Only by hand: it reads a part of a
-# map of 1.7 GB from Zenodo, which has no need to serve it for every change.
-name: Compare with atlite
+# Compares available-land on real places: with atlite in four countries, and with an old version
+# of itself on the public France map. Only by hand: it reads parts of a map of 1.7 GB from Zenodo,
+# which has no need to serve them for every change.
+name: Compare on real places
 
 on: workflow_dispatch
 
@@ -47,3 +48,56 @@ jobs:
         run: |
           set -o pipefail
           uv run --no-project available-land/compare/with_atlite.py places | tee -a "$GITHUB_STEP_SUMMARY"
+
+  france:
+    name: The France map, old and new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The version that made the public map: as it came from kartaCMS 0.14.0.
+      OLD: c7056be852495f66d12957e3e7c58cb141ca5b02
+      LANDCOVER: https://zenodo.org/api/records/3939050/files/PROBAV_LC100_global_v3.0.1_2019-nrt_Discrete-Classification-map_EPSG-4326.tif/content
+      # Natural Earth, 1:10m, public domain. 14.9 MB.
+      BORDERS: https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Build the image
+        run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
+      - name: Get the departments, the land cover and Natura 2000
+        run: |
+          mkdir france
+          curl -fsSL --retry 3 -o borders.zip "$BORDERS"
+          make() {
+            docker run --rm --user "$(id -u)" -v "$PWD:/repo" -w /repo karta-tool-available-land \
+              python3 available-land/compare/france.py "$1" france "${@:2}"
+          }
+          make regions /vsizip/borders.zip/ne_10m_admin_1_states_provinces.shp
+          make landcover "/vsicurl/$LANDCOVER" & first=$!
+          make excluded_areas & second=$!
+          wait "$first"
+          wait "$second"
+          ls -l france
+      - name: Run both versions
+        run: |
+          mkdir old new
+          git show "$OLD:available-land/tool.py" > old/tool.py
+          git show "$OLD:karta_tool.py" > old/karta_tool.py
+          cp available-land/tool.py karta_tool.py new/
+          for technology in onshore_wind solar; do
+            echo "{\"technology\": \"$technology\", \"region_field\": \"name\"}" > france/params.json
+            for version in old new; do
+              docker run --rm --network none --user "$(id -u)" -v "$PWD/france:/data" \
+                -v "$PWD/$version:/version:ro" -w /data karta-tool-available-land \
+                python3 /version/tool.py run --input regions=regions.gpkg \
+                --input landcover=landcover.tif --input excluded_areas=excluded_areas.gpkg \
+                --params params.json --out "$technology.$version.gpkg" | jq -c .notes
+            done
+          done
+      - name: Compare
+        run: |
+          set -o pipefail
+          docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
+            karta-tool-available-land python3 available-land/compare/france.py compare france \
+            | tee -a "$GITHUB_STEP_SUMMARY"
