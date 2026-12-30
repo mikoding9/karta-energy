@@ -9,8 +9,9 @@ It is a [custom tool](https://kartacms.com/docs/operate/custom-tools/) for karta
 1. It lays a grid of 100 m cells over your regions, in a coordinate system that keeps areas true.
 2. It looks up the land cover of each cell and keeps the classes where building is allowed.
 3. It drops cells too close to a settlement: those whose centre is at most the given distance from the centre of a settlement cell.
-4. It drops cells inside the excluded areas.
-5. It counts what is left in each region and multiplies it by the megawatts per km².
+4. It drops cells in nature, water, roads and other excluded areas, and those whose centre is at most the given distance from them. The distance is measured from the true shape, not from cells.
+5. It drops cells steeper than the maximum slope, if you give heights. It brings the heights to the grid, then compares each cell with its eight neighbours ([Horn's method](https://gdal.org/en/stable/programs/gdaldem.html)).
+6. It counts what is left in each region and multiplies it by the megawatts per km².
 
 A cell belongs to a region when its centre is inside. Regions may overlap: each is counted for itself.
 
@@ -20,7 +21,13 @@ A cell belongs to a region when its centre is inside. Regions may overlap: each 
 |---|---|
 | `regions` | Polygons, with a field that names each |
 | `landcover` | A raster with one band of whole numbers, each a class of land |
-| `excluded_areas` | Polygons where nothing may be built, such as nature reserves. Optional; **without them the result is too high** |
+| `nature` | Optional. Polygons: protected areas |
+| `water` | Optional. Rivers and lakes, as lines or polygons |
+| `roads` | Optional. Lines or polygons |
+| `excluded_areas` | Optional. Polygons: other areas where nothing may be built, such as military land. Nature may be here too |
+| `elevation` | Optional. A raster with one band of heights in metres. It should reach a little beyond the regions |
+
+**Where there is steep land, nature, water or roads, the result is too high without these layers.**
 
 | Parameter | If you leave it empty |
 |---|---|
@@ -31,10 +38,14 @@ A cell belongs to a region when its centre is inside. Regions may overlap: each 
 | `settlement_distance_m` | 1000 for wind, 0 for solar |
 | `settlement_classes` | 50 |
 | `unknown_classes` | 0, beside the raster's own nodata value |
+| `max_slope_pct` | No default. Needed with `elevation`, and only then. 100 % is 45 degrees |
+| `nature_distance_m`, `water_distance_m`, `roads_distance_m`, `excluded_areas_distance_m` | 0: only the areas themselves. Lines have no area, so they need more than 0 |
 | `cell_m` | 100 |
 | `crs` | `EPSG:3035`, for Europe. Elsewhere write `auto`, or the code of your country's equal-area system |
 
 These are the values of [PyPSA-Earth](https://github.com/pypsa-meets-earth/pypsa-earth/blob/main/config.default.yaml) (`renewable`, `onwind` and `solar`; read on 2026-12-29). The class numbers are those of the [Copernicus Global Land Cover](https://doi.org/10.5281/zenodo.3939050) map: 20 is shrubs, 40 cropland, 50 built-up. They are a convention of one model, not a rule of planning: use your own where you know better.
+
+**The rules for land are yours to choose.** PyPSA-Earth and [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml) take out nature without a distance. For wind and solar they have no rule for roads, no distance to water, and no maximum slope (read on 2026-12-30). So a distance of 0 here means "no rule", not "no distance is needed". Published limits of slope differ widely, so the tool asks for yours.
 
 **With another map, fill in both `classes` and `settlement_classes`.** For CORINE, [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml) uses:
 
@@ -55,6 +66,7 @@ Your regions with all their fields, and:
 | `available_km2` | Land that is left, counted in cells |
 | `available_pct` | The same as a share of the region's cells |
 | `unknown_pct` | Share of the cells without a known land cover |
+| `unknown_slope_pct` | Share of the cells without a known slope. Empty without `elevation` |
 | `p_nom_max_mw` | `available_km2` × `mw_per_km2` |
 | `technology`, `mw_per_km2` | What it was calculated for |
 
@@ -62,11 +74,14 @@ A region smaller than a cell gets no result (empty, not 0), and a note says so. 
 
 ## What it can't tell you
 
-- **It is a technical ceiling, not a forecast.** Wind speed, sun, slope, the grid, roads, ownership, noise rules and public consent are not in it.
+- **It is a technical ceiling, not a forecast.** Wind speed, sun, the grid, access by road, ownership, noise rules and public consent are not in it.
 - **Never add wind and solar.** They can count the same land twice.
 - **Cells of 100 m miss scattered houses.** The land cover map shows towns, not every farm, so in the countryside the distance rule finds too little.
 - **Unknown land counts as unavailable.** Look at `unknown_pct`: where it is high, the result is too low. A town outside the raster isn't seen at all.
-- **A missing layer of excluded areas raises the result**, and nothing in the numbers shows it. The notes do.
+- **Cells without a known slope count as unavailable too.** Look at `unknown_slope_pct`. Where the heights end at the border of a region, its outer cells have no slope.
+- **It misses short steep slopes.** The slope is that between cells of 100 m, so a bank or a small cliff doesn't show, and the result can be too high. Heights in larger cells than the grid miss more; a note says so.
+- **A missing layer raises the result**, and nothing in the numbers shows it. The notes do.
+- **A layer is only as good as its map.** Roads or rivers that aren't in it aren't taken out.
 - **It differs a little from a PyPSA run.** PyPSA's own step (atlite) measures the distance to settlement as a diamond, not a circle, unless told otherwise, and doesn't see towns outside the region it works on. On our test country it gave 0.4 to 0.9 % more land for wind. With circles and a margin around the regions, atlite and this tool agreed cell for cell on a raster in the same grid, and within 0.02 % on one in longitude and latitude.
 
 It refuses a coordinate system in which areas are not true. That includes `ESRI:54009` (Mollweide), PyPSA-Earth's choice: as GDAL calculates it, areas are up to 0.7 % off.
@@ -101,6 +116,15 @@ Files must be a GeoPackage with one layer, and a GeoTIFF.
 ## Size
 
 Measured on a laptop (ARM, one run at a time): a country of 9 million cells takes 2 seconds and 0.25 GB of memory. 800 million cells take a bit over a minute and 0.45 GB. The most is 1,000 million cells; the tool then says which cell size fits.
+
+With a maximum slope and a distance to roads, on places made up for the test (2026-12-30, same kind of laptop):
+
+| | Time | Memory | Files in the making |
+|---|---|---|---|
+| 9 million cells, 100,000 roads | 9 seconds | 0.31 GB | 0.5 GB |
+| 784 million cells, 500,000 roads | 2.7 minutes | 0.38 GB | 2.5 GB |
+
+Without these rules, the same places took 0.21 and 0.35 GB. Shapes go one at a time, so memory doesn't grow with their number, but disk does. One enormous shape must still fit in memory.
 
 ## Tests
 
