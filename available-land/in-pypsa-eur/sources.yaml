@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# For PyPSA-Eur: the same file from its own archive. Zenodo refuses requests from GitHub's machines.
+data:
+  synthetic_electricity_demand:
+    source: archive

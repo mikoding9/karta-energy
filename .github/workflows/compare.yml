@@ -1,16 +1,23 @@
 # Compares available-land on real places: with atlite in four countries and, with nature, water,
 # roads and slope, in the French Alps; and with an old version of itself on the public France map. Only by hand: it reads parts of a map of 1.7 GB from Zenodo,
 # which has no need to serve them for every change.
+#
+# "pypsa-eur" is a run of the whole PyPSA-Eur for Belgium. Its first job downloads about 2.5 GB, and
+# keeps the few files that the second job needs. To repeat only the second, name the run of the first.
 name: Compare on real places
 
 on:
   workflow_dispatch:
     inputs:
       what:
-        description: What to compare. Each downloads its own data.
+        description: What to compare. Each downloads its own data. Everything is without pypsa-eur.
         type: choice
-        options: [everything, countries, land-rules, france]
+        options: [everything, countries, land-rules, france, pypsa-eur]
         default: everything
+      model_run:
+        description: For pypsa-eur, the number of an earlier run. Uses its model, and saves 2.5 GB.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -144,3 +151,144 @@ jobs:
           docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
             karta-tool-available-land python3 available-land/compare/france.py compare france \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+  pypsa-eur-model:
+    name: PyPSA-Eur for Belgium, as it is
+    if: inputs.what == 'pypsa-eur' && inputs.model_run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PyPSA/pypsa-eur
+          ref: ec79876d2b484fd1e65abc71835444c6bacb0874 # v2026.11.1
+          path: pypsa-eur
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          manifest-path: pypsa-eur/pixi.toml
+          environments: default
+          cache: true
+      # Data of a run that failed, so that the next one doesn't download it again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pypsa-eur/data
+          key: pypsa-eur-data-${{ github.run_id }}
+          restore-keys: pypsa-eur-data-
+      - run: git -C pypsa-eur checkout -- data
+      - name: Solve its own test, and check the cost it should have
+        working-directory: pypsa-eur
+        env:
+          SNAKEMAKE_STORAGE_CACHED_HTTP_CACHE: ""
+          SNAKEMAKE_STORAGE_CACHED_HTTP_SKIP_REMOTE_CHECKS: "1"
+        run: |
+          solve() {
+            pixi run --environment default snakemake -call results/test-elec/networks/solved_2050.nc \
+              --configfile config/test/config.electricity.yaml \
+              ../available-land/in-pypsa-eur/sources.yaml "$@"
+          }
+          # What it would do, before anything is downloaded.
+          solve --dry-run --quiet rules
+          solve
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: failure()
+        with:
+          path: pypsa-eur/data
+          key: pypsa-eur-data-${{ github.run_id }}
+      # None of our code runs in this job: a mistake in it must not cost the download again.
+      - name: Size of what is kept, and of all
+        if: ${{ !cancelled() }}
+        working-directory: pypsa-eur
+        run: du -shc data resources results data/corine/*/*/corine.tif data/natura/*/*/natura.tiff || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypsa-eur-belgium
+          path: |
+            pypsa-eur/data/corine/**/corine.tif
+            pypsa-eur/data/natura/**/natura.tiff
+            pypsa-eur/resources/test-elec/onshore_regions.geojson
+            pypsa-eur/resources/test-elec/profile_onwind.nc
+            pypsa-eur/resources/test-elec/profile_solar.nc
+            pypsa-eur/resources/test-elec/profile_solar-hsat.nc
+            pypsa-eur/resources/test-elec/networks/composed_2050.nc
+            pypsa-eur/results/test-elec/networks/solved_2050.nc
+          if-no-files-found: error
+          retention-days: 14
+
+  pypsa-eur:
+    name: PyPSA-Eur with the tool's limits
+    needs: pypsa-eur-model
+    if: >-
+      !cancelled() && inputs.what == 'pypsa-eur'
+      && (needs.pypsa-eur-model.result == 'success' || inputs.model_run != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read # the files of an earlier run
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PyPSA/pypsa-eur
+          ref: ec79876d2b484fd1e65abc71835444c6bacb0874 # v2026.11.1
+          path: pypsa-eur
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypsa-eur-belgium
+          path: pypsa-eur
+          run-id: ${{ inputs.model_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          manifest-path: pypsa-eur/pixi.toml
+          environments: default
+          cache: true
+      - name: Take the regions, the land and the limits
+        run: |
+          find pypsa-eur/data/corine pypsa-eur/data/natura pypsa-eur/resources pypsa-eur/results -type f -exec ls -l {} +
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/in-pypsa-eur/place.py pypsa-eur belgium
+          rm pypsa-eur/results/test-elec/networks/solved_2050.nc
+      - name: Run the tool on the same land
+        run: |
+          docker build -q -f available-land/Dockerfile -t karta-tool-available-land .
+          available-land/compare/run-tool.sh belgium/places
+          jq -c '[input_filename, .notes]' belgium/places/*/*.used.json
+          for carrier in onwind solar solar-hsat; do
+            technology=solar
+            if [ "$carrier" = onwind ]; then technology=onshore_wind; fi
+            python3 available-land/to_pypsa.py "belgium/places/$carrier/$technology.gpkg" \
+              --region-field name --carrier "$carrier" --out "belgium/$carrier.csv"
+          done
+      - name: Put its limits into the network
+        run: |
+          set -o pipefail
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/in-pypsa-eur/limits.py put belgium \
+            pypsa-eur/resources/test-elec/networks/composed_2050.nc | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Solve it again
+        working-directory: pypsa-eur
+        run: |
+          # Another cost is what this is about.
+          echo "solving: {check_objective: {enable: false}}" > other-cost.yaml
+          pixi run --environment default snakemake -call results/test-elec/networks/solved_2050.nc \
+            --configfile config/test/config.electricity.yaml \
+            ../available-land/in-pypsa-eur/sources.yaml other-cost.yaml \
+            --allowed-rules solve_network
+      - name: What changed
+        run: |
+          set -o pipefail
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/in-pypsa-eur/limits.py result belgium \
+            pypsa-eur/results/test-elec/networks/solved_2050.nc | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Where the limits differ, step by step
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/compare/with_atlite.py belgium/places --strict | tee -a "$GITHUB_STEP_SUMMARY"
+          pixi run --manifest-path pypsa-eur/pixi.toml --environment default \
+            python available-land/in-pypsa-eur/weather_grid.py pypsa-eur belgium | tee -a "$GITHUB_STEP_SUMMARY"

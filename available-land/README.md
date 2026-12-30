@@ -134,9 +134,31 @@ The numbers were worked out by hand first, and every change to the tool is check
 
 What to know before you use it:
 
-- **PyPSA-Eur and PyPSA-Earth calculate these limits themselves** and pass them on in files of their own. The table doesn't replace those files. Put it into the network after it is built and before it is solved. We haven't tried this with either of them.
+- **PyPSA-Eur and PyPSA-Earth calculate these limits themselves** and pass them on in files of their own. The table doesn't replace those files. Put it into the network after it is built and before it is solved. For PyPSA-Eur, see below. We haven't tried PyPSA-Earth.
 - **A model that splits a region into several classes of wind or sun is refused.** One limit can't be divided between them.
 - **A limit below what stands there now is refused** (`p_nom_min`).
+
+### With PyPSA-Eur
+
+We tried this on 2026-12-31 with PyPSA-Eur v2026.11.1 and its own test model: Belgium in five regions, one week, electricity only. The steps, in the folder of PyPSA-Eur, for a run called `my-run` and the year 2050:
+
+1. **Build the network, but don't solve it:** `snakemake -call resources/my-run/networks/composed_2050.nc --configfile my-config.yaml`
+2. **Run the tool** with `resources/my-run/onshore_regions.geojson` as the regions, converted to a GeoPackage, and `name` as the field. The values for CORINE are in the table [above](#what-it-needs).
+3. **Make a table for each carrier** with `to_pypsa.py`: `onwind`, `solar`, and `solar-hsat` if the model has it. That is solar that follows the sun: run the tool again with 4.43 MW per km². PyPSA-Eur makes both kinds of solar share the land.
+4. **Put the tables into `composed_2050.nc`** with `set_limits`, as [`limits.py`](in-pypsa-eur/limits.py) does.
+5. **Solve only:** `snakemake -call results/my-run/networks/solved_2050.nc --configfile my-config.yaml --allowed-rules solve_network`. Without the last option, PyPSA-Eur may build the network again, with its own limits.
+
+With the same land cover and the same protected areas, the limits were:
+
+| Belgium | Tool | PyPSA-Eur | Difference by region |
+|---|--:|--:|--:|
+| Wind | 13,957 MW | 15,201 MW (+8.9 %) | +5.5 to +16.7 % |
+| Solar | 106,399 MW | 106,389 MW (-0.01 %) | -2.3 to +2.0 % |
+
+- **More wind in PyPSA-Eur** comes mostly from its distance to towns, which is a diamond and not a circle, as [below](#compared-with-atlite).
+- **The rest comes from the weather grid.** PyPSA-Eur doesn't count the free cells of a region. It averages them onto weather cells of about 25 km first. That moves land between regions: up to 7 % for wind and 2 % for solar, here. With both steps repeated, we got PyPSA-Eur's own limits exactly.
+- **The solved model hardly changed.** It cost 156.23 million with the tool's limits and 156.24 million with PyPSA-Eur's, and solar grew from 31,439 to 31,595 MW. Only one limit was reached, solar in one region. Wind stayed at what stands there now. So this shows that the way works, not what limits do to a model where land is short.
+- **No limit was below what stands there now.** Where one is, `set_limits` stops.
 
 ## Compared with atlite
 
@@ -186,7 +208,7 @@ The distances and the slope were chosen to test the rules. They are not a recomm
 
 ### Repeat it
 
-Every change to the tool is compared again on made-up places, with all four rules, and must give the same cells. The real places run by hand, on GitHub: `Compare on real places`. The scripts are in [`compare`](compare).
+Every change to the tool is compared again on made-up places, with all four rules, and must give the same cells. The real places and PyPSA-Eur run by hand, on GitHub: `Compare on real places`. The scripts are in [`compare`](compare) and [`in-pypsa-eur`](in-pypsa-eur).
 
 Data: [Copernicus Global Land Cover](https://doi.org/10.5281/zenodo.3939050) 2019, 100 m, CC BY 4.0. Borders from [Natural Earth](https://www.naturalearthdata.com/), 1:10m, public domain, without the Caribbean part of the Netherlands.
 
