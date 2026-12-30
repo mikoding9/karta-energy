@@ -12,7 +12,36 @@ See it on a map: [Room for wind and solar in France](https://demo.kartacms.com/m
 
 ## Use one
 
-There are no released images here yet. Either build one from source, as the tool's README says, or use the image of `available-land` that comes with a Karta release: [custom tools in Karta's documentation](https://kartacms.com/docs/operate/custom-tools/).
+### Add it to your Karta
+
+You need a Karta that you host yourself, 0.15.0 or later, with `karta-worker`, and Docker 28 or later.
+
+1. **Get the image.** Released images are listed on the [releases page](https://github.com/mikoding9/karta-energy/releases), each with its digest. As long as there is none, build it yourself, on the machine where Karta runs:
+
+   ```sh
+   docker build -f available-land/Dockerfile -t karta-energy .
+   ```
+
+2. **Copy [`deploy/compose.karta-energy.yaml`](deploy/compose.karta-energy.yaml)** into the `deploy` folder of your Karta.
+3. **Change two lines in Karta's `.env`.** If `COMPOSE_FILE` names other files already, keep them, but take out `deploy/compose.tool-available-land.yaml`: that is Karta's own, older copy of the same tool.
+
+   ```sh
+   COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml
+   KARTA_ENERGY_IMAGE=karta-energy
+   ```
+
+   For a released image, write its full name with the digest: `ghcr.io/mikoding9/karta-energy:X.Y.Z@sha256:...`.
+4. **Run `docker compose up -d`.** The tool is then a step that you can choose when you make a layer with a recipe.
+
+Saved recipes with `available-land` keep working, and keep their numbers.
+
+- **Memory:** the tool may use 1 GB, for one run at a time. `KARTA_ENERGY_MEMORY` and `KARTA_ENERGY_RUNS` change that.
+- **Disk:** files in the making need space. A run with 500,000 roads took 2.5 GB.
+- **Tools of your own:** if you set `KARTA_TOOLS` yourself, add `available-land=http://karta-energy:8080` to it.
+
+### Without Karta
+
+Each tool also runs from the command line. Its README says how.
 
 ## Make your own
 

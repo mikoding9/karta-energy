@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+# Adds the energy tools to a kartaCMS that you host yourself. EXPERIMENTAL.
+# It needs Karta 0.15.0 or later, with karta-worker, and Docker 28 or later.
+#
+# 1. Copy this file into the deploy folder of your Karta.
+# 2. In Karta's .env, add it to COMPOSE_FILE and name the image, with the digest from
+#    https://github.com/mikoding9/karta-energy/releases:
+#      COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml
+#      KARTA_ENERGY_IMAGE=ghcr.io/mikoding9/karta-energy:X.Y.Z@sha256:...
+#    Take out deploy/compose.tool-available-land.yaml, Karta's own copy of the same tool.
+# 3. docker compose up -d
+#
+# The tools read files that anyone may have made. So they get no password, few rights, and a
+# network with only the worker in it, without internet.
+
+services:
+  karta-worker:
+    environment:
+      # With tools of your own beside these, set KARTA_TOOLS in .env and name all of them.
+      KARTA_TOOLS: ${KARTA_TOOLS:-available-land=http://karta-energy:8080}
+    networks: [default, karta-energy]
+
+  karta-energy:
+    image: ${KARTA_ENERGY_IMAGE:?name the image of karta-energy in .env}
+    restart: unless-stopped
+    networks: [karta-energy]
+    environment:
+      # Karta shows it beside the layers that a tool made.
+      KARTA_TOOL_IMAGE: ${KARTA_ENERGY_IMAGE}
+      # How many runs at once. Each needs up to about 0.6 GB: raise the memory with it.
+      KARTA_TOOL_RUNS: ${KARTA_ENERGY_RUNS:-1}
+      # The largest file in or out. The worker has the same setting.
+      KARTA_TOOL_MAX_BYTES: ${KARTA_TOOL_MAX_BYTES:-2147483648}
+    mem_limit: ${KARTA_ENERGY_MEMORY:-1g}
+    pids_limit: 256
+    # If the machine runs out of memory, this stops before Karta does.
+    oom_score_adj: 600
+    # Ends what a cancelled run leaves behind.
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      # Files in the making. A volume is on disk: a tmpfs would count as memory.
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/processes', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: local
+      options: { max-size: 10m, max-file: "5" }
+
+networks:
+  karta-energy:
+    internal: true
+    driver_opts:
+      # Without these, a container could still reach open ports of the machine itself.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
