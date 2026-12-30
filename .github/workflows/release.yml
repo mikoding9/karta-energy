@@ -1,0 +1,310 @@
+name: Release
+
+# For a tag vX.Y.Z: builds the image on both kinds of processor, tests it there, signs where it
+# was built and what is in it, publishes ghcr.io/mikoding9/karta-energy, and writes the GitHub
+# release from CHANGELOG.md. All tools share one version and one image.
+#
+# Everywhere else it is a trial: it builds and tests the same, and publishes and signs nothing.
+# To repeat a release that failed, repeat its failed jobs. A published version never changes.
+on:
+  push:
+    tags: ["v*.*.*"]
+  pull_request:
+    paths:
+      - "*/Dockerfile"
+      - .github/tools/Dockerfile
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          versions="$(sed -n 's/^    "version": "\(.*\)",$/\1/p' ./*/tool.py | sort -u)"
+          if [ "$(wc -l <<<"$versions")" != 1 ] || ! [[ "$versions" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Every tool.py must have the same version, X.Y.Z. Found: $versions"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::notice::A trial of $versions: nothing is published or signed."
+            { echo "publish=false"; echo "version=$versions"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$versions" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the tools say $versions."; exit 1
+          fi
+          grep -qx "## $versions" CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no heading '## $versions'."; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::The tag isn't on main."; exit 1; }
+          { echo "publish=true"; echo "version=$versions"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and test (${{ matrix.arch }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PUBLISH: ${{ needs.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: available-land/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=karta-energy
+            org.opencontainers.image.description=Energy tools for kartaCMS (experimental)
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+          # Published without a tag, so nobody gets it before the last job names it.
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,oci-mediatypes=true,push=true', env.IMAGE) || format('type=docker,name={0}:trial', env.IMAGE) }}
+          # BuildKit's own statements aren't signed. The sign job makes signed ones.
+          provenance: false
+          sbom: false
+          # With today's security updates, not those of an earlier build.
+          no-cache: true
+      - name: Get what was built
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          built="$IMAGE:trial"
+          if [ "$PUBLISH" = true ]; then
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The build gave no digest."; exit 1; }
+            built="$IMAGE@$DIGEST"
+            docker pull --quiet "$built"
+            echo "$DIGEST" > "$RUNNER_TEMP/image/digest"
+          fi
+          echo "BUILT=$built" >> "$GITHUB_ENV"
+      - name: The manifest and the protocol, as it will run
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL
+          --security-opt no-new-privileges "$BUILT" python3 tool.py check
+      - name: Tests on places counted by hand
+        run: |
+          docker run --rm --user 0 -v "$PWD:/tools:ro" "$BUILT" sh -c \
+            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"
+      - name: List what is in it (SBOM)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          syft="$(sed -n 's/^FROM \(.*@sha256:.*\) AS syft$/\1/p' .github/tools/Dockerfile)"
+          docker save "$BUILT" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm --network none -e SYFT_CHECK_FOR_APP_UPDATE=false \
+            -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$syft" scan docker-archive:/image.tar \
+            --source-name "$IMAGE" --source-version "$VERSION-$ARCH" -o spdx-json \
+            > "$RUNNER_TEMP/image/sbom.spdx.json"
+          jq -e '.packages | length > 50' "$RUNNER_TEMP/image/sbom.spdx.json"
+          # The most that can be signed.
+          test "$(wc -c < "$RUNNER_TEMP/image/sbom.spdx.json")" -lt 16000000
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image/
+          if-no-files-found: error
+          retention-days: 7
+
+  notes:
+    name: Release notes
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          awk -v h="## $VERSION" '
+            $0 == h || index($0, h " ") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::No notes for $VERSION in CHANGELOG.md."; exit 1; }
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # Apart from the build: what builds can't sign, and what signs doesn't build.
+  publish:
+    name: Sign and publish
+    needs: [check, build, notes]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      attestations: write
+      id-token: write # the identity that signs: this workflow, at this tag
+      packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: This version isn't published with other images
+        run: |
+          if ! docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > published.json 2> error.txt; then
+            cat error.txt
+            grep -qi "not found" error.txt && exit 0
+            exit 1
+          fi
+          jq -r '.manifests[].digest' published.json | sort > published
+          cat image-*/digest | sort | diff published - \
+            || { echo "::error::$IMAGE:$VERSION is published already. Release a new version."; exit 1; }
+      - id: digests
+        run: |
+          { echo "amd64=$(cat image-amd64/digest)"; echo "arm64=$(cat image-arm64/digest)"; } >> "$GITHUB_OUTPUT"
+      - name: Sign what is in the amd64 image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digests.outputs.amd64 }}
+          sbom-path: image-amd64/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false # only for repositories of an organization
+      - name: Sign what is in the arm64 image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digests.outputs.arm64 }}
+          sbom-path: image-arm64/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Sign where the amd64 image was built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digests.outputs.amd64 }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Sign where the arm64 image was built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digests.outputs.arm64 }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Join both under one name
+        id: index
+        env:
+          AMD64: ${{ steps.digests.outputs.amd64 }}
+          ARM64: ${{ steps.digests.outputs.arm64 }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=Energy tools for kartaCMS (experimental)" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -er .digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign the joined image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Check it as a user would
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          for wait in 10 30 0; do # A signature can take a moment to show.
+            gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" && exit 0
+            sleep "$wait"
+          done
+          exit 1
+
+  release:
+    name: GitHub release
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - run: |
+          cat >> notes.md <<END
+
+          ### The image
+
+          For amd64 and arm64. Use it by its digest, which can never mean another image:
+
+          \`\`\`
+          $IMAGE:$VERSION@$DIGEST
+          \`\`\`
+
+          It is signed. To check that this repository built it:
+
+          \`\`\`
+          gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY
+          \`\`\`
+          END
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "karta-energy $VERSION" --notes-file notes.md
+          fi

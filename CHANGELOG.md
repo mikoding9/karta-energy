@@ -1,6 +1,10 @@
-# Changelog of available-land
+# Changelog
+
+All tools share one version. The tools are experimental.
 
 ## 0.2.0 (not released)
+
+### available-land
 
 - New optional inputs `nature`, `water` and `roads`, each with a distance: `nature_distance_m`, `water_distance_m`, `roads_distance_m`. `excluded_areas` has one too: `excluded_areas_distance_m`.
 - New optional input `elevation`, with the setting `max_slope_pct`. It has no default.
@@ -8,11 +12,10 @@
 - New optional input `resource`, a raster of wind or sun, with the output fields `resource_mean` and `unknown_resource_pct`: the average over the available land.
 - New script `to_pypsa.py`: writes the result as a table of limits for a PyPSA model. `example` has a small model that uses it.
 - One note now names every layer that wasn't given. It replaces the note about excluded areas.
-
 - The README has a comparison with atlite in four countries. It corrects the earlier claim that PyPSA's settings give 0.4 to 0.9 % more land for wind: it was 0.5 to 22 %.
 
 No default changed. A recipe without the new inputs and settings gives the same numbers as 0.1.0.
 
 ## 0.1.0
 
-The tool as it came from kartaCMS 0.14.0.
+Not released here: `available-land` as it came from kartaCMS 0.14.0.

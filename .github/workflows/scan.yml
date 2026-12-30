@@ -1,0 +1,75 @@
+name: Known security holes
+
+# Looks for known holes in the image that would be released now, and once a week also in the
+# one that people use. It fails on serious ones (high or critical) that have a fix. A hole that
+# doesn't touch the tools can be let through in .grype.yaml, with the reason beside it.
+#
+# A pull request is checked only when it changes what is in the image, so that a hole found
+# today doesn't stop other work. So don't make this a required check: it doesn't always run.
+on:
+  pull_request:
+    paths:
+      - "*/Dockerfile"
+      - .github/tools/Dockerfile
+      - .github/workflows/scan.yml
+      - .grype.yaml
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    name: ${{ matrix.which }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        which: ${{ fromJSON(github.event_name == 'pull_request' && '["This version"]' || '["This version", "Latest release"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The image to scan
+        id: image
+        env:
+          WHICH: ${{ matrix.which }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$WHICH" = "This version" ]; then
+            docker build --no-cache -f available-land/Dockerfile -t scanned .
+          elif [ "$(gh release list --exclude-drafts --json tagName --jq length)" = 0 ]; then
+            echo "::notice::There is no release yet."
+            exit 0
+          else
+            docker pull --quiet "ghcr.io/$GITHUB_REPOSITORY:latest"
+            docker tag "ghcr.io/$GITHUB_REPOSITORY:latest" scanned
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Scan it
+        if: steps.image.outputs.ready == 'true'
+        run: |
+          grype="$(sed -n 's/^FROM \(.*@sha256:.*\) AS grype$/\1/p' .github/tools/Dockerfile)"
+          work="$(mktemp -d)"
+          mkdir "$work/db" "$work/tmp"
+          docker save scanned -o "$work/image.tar"
+          scan() {
+            docker run --rm --user "$(id -u):$(id -g)" -v "$work/db:/db" -v "$work/tmp:/tmp" \
+              -v "$work/image.tar:/image.tar:ro" -v "$PWD/.grype.yaml:/.grype.yaml:ro" \
+              -e HOME=/tmp -e GRYPE_DB_CACHE_DIR=/db -e GRYPE_CHECK_FOR_APP_UPDATE=false "$@"
+          }
+          scan "$grype" db update
+          # Without a network from here. 0: nothing serious, 2: something is, and else it broke.
+          code=0
+          scan --network none -e GRYPE_DB_AUTO_UPDATE=false "$grype" docker-archive:/image.tar \
+            --config /.grype.yaml --only-fixed --fail-on high \
+            -o table=/tmp/found.txt -o cyclonedx-json=/tmp/packages.json || code=$?
+          { echo '```'; cat "$work/tmp/found.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # A scan that read nothing must not look like one that found nothing.
+          jq -e '.components | length > 50' "$work/tmp/packages.json"
+          exit "$code"

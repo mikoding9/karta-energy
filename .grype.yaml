@@ -1,0 +1,9 @@
+# Known holes that the scan lets through (.github/workflows/scan.yml). Each needs a reason, and a
+# date to look at it again. An example:
+#
+# ignore:
+#   # Only in a program that the tools never start. Look again on 2027-03-31.
+#   - vulnerability: CVE-2027-12345
+#     package:
+#       name: example
+ignore: []
