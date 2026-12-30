@@ -166,9 +166,31 @@ Where the difference comes from, step by step:
 
 For solar there is no distance to settlement, so only the last two apply.
 
-Every change to the tool is compared again on made-up places, with nature, water and roads too, and must give the same cells. The maximum slope isn't compared, because atlite has no rule for it. The four countries run by hand, on GitHub: `Compare on real places`. The scripts are in [`compare`](compare).
+### Nature, water, roads and slope
+
+We compared these rules on real data on 2026-12-31, in Hautes-Alpes: a French department with steep mountains, a large lake and much protected nature. **Here too, both count the same cells: the difference is 0 in all twelve cases.**
+
+| Rule | Left for wind | Left for solar |
+|---|--:|--:|
+| None of these | 3,974 km² | 3,047 km² |
+| 500 m from nature | 1,768 km² | 1,285 km² |
+| 100 m from water | 3,833 km² | 2,874 km² |
+| 200 m from main roads | 3,772 km² | 2,691 km² |
+| At most 20 % steep | 570 km² | 718 km² |
+| All four | 268 km² | 247 km² |
+
+The distances and the slope were chosen to test the rules. They are not a recommendation.
+
+- **Slope.** atlite has no rule for it, so the comparison works out the slope with other code, and gives atlite a map of the steep cells. Both let GDAL average the heights to the grid. With averages made another way, from 100 points in each cell, 0.2 % of the cells changed between steep and not steep.
+- **Broken shapes.** The tool repairs them, but these layers had none. Only the tests on small places cover that.
+
+### Repeat it
+
+Every change to the tool is compared again on made-up places, with all four rules, and must give the same cells. The real places run by hand, on GitHub: `Compare on real places`. The scripts are in [`compare`](compare).
 
 Data: [Copernicus Global Land Cover](https://doi.org/10.5281/zenodo.3939050) 2019, 100 m, CC BY 4.0. Borders from [Natural Earth](https://www.naturalearthdata.com/), 1:10m, public domain, without the Caribbean part of the Netherlands.
+
+For Hautes-Alpes also: Natura 2000 of MNHN (INPN), and water and roads (importance 1 to 4, without tunnels) of [BD TOPO](https://www.data.gouv.fr/datasets/bd-topo-r), IGN, both under Licence Ouverte and read on 2026-12-31. Heights of the [Copernicus DEM](https://registry.opendata.aws/copernicus-dem/), 90 m: produced using Copernicus WorldDEM-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
 
 ## Running it
 
