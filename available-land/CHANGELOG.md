@@ -7,6 +7,8 @@
 - New output field `unknown_slope_pct`. It is empty without `elevation`.
 - One note now names every layer that wasn't given. It replaces the note about excluded areas.
 
+- The README has a comparison with atlite in four countries. It corrects the earlier claim that PyPSA's settings give 0.4 to 0.9 % more land for wind: it was 0.5 to 22 %.
+
 No default changed. A recipe without the new inputs and settings gives the same numbers as 0.1.0.
 
 ## 0.1.0
