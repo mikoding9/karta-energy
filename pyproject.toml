@@ -1,0 +1,24 @@
+# Only the tools for development. The energy tools need GDAL and NumPy, from their image.
+[project]
+name = "karta-energy"
+version = "0"
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["ruff"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["karta_tool"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]

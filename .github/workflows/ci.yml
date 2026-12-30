@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: karta_tool.py is the one of the Karta release in KARTA_VERSION
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/karta_tool.py" \
+            "https://raw.githubusercontent.com/mikoding9/kartacms/$(cat KARTA_VERSION)/tools/karta_tool.py"
+          cmp "$RUNNER_TEMP/karta_tool.py" karta_tool.py
+
+  available-land:
+    name: available-land (inside its image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
+      - name: The manifest and the protocol, as it will run
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL
+          --security-opt no-new-privileges karta-tool-available-land python3 tool.py check
+      - name: Tests on places counted by hand
+        run: |
+          docker run --rm --user 0 -v "$PWD:/tools:ro" karta-tool-available-land sh -c \
+            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"

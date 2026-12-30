@@ -1,0 +1,16 @@
+.idea/
+.vscode/
+.DS_Store
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.claude/worktrees/
+.claude/settings.local.json
+# Real data stays out of the repository
+*.gpkg
+*.tif
+*.tiff
