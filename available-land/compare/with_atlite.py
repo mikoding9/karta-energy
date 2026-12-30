@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["atlite==0.8.0", "geopandas", "pyproj", "rasterio", "shapely>=2"]
+# dependencies = ["atlite==0.8.0", "geopandas", "pyproj", "rasterio", "scipy", "shapely>=2"]
 #
 # [tool.uv]
 # exclude-newer = "2026-12-30T00:00:00Z"
@@ -10,12 +10,16 @@
 
 uv run with_atlite.py FOLDER [--strict]
 
-Each folder in FOLDER is a place that places.py made, with the tool's results in it. atlite
-counts the same land four times, each time one step closer to how the tool does it, so that
-every difference has a cause. The last step must give the tool's number to the cell; with
---strict, the script fails if it doesn't.
+Each folder in FOLDER is a place that places.py or land_rules.py made, with the tool's results
+in it. atlite counts the same land four times, each time one step closer to how the tool does
+it, so that every difference has a cause. The last step must give the tool's number to the
+cell; with --strict, the script fails if it doesn't.
+
+atlite has no rule for slope. So the slope is worked out here, with SciPy and not with the
+tool's code, and atlite gets a map of the steep cells.
 """
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -27,6 +31,9 @@ from atlite.gis import ExclusionContainer, shape_availability
 from pyproj import Transformer
 from rasterio.features import geometry_mask
 from rasterio.transform import from_origin
+from rasterio.warp import Resampling, reproject
+from scipy.ndimage import sobel
+from shapely import make_valid
 from shapely.geometry import box
 
 CELL = 100
@@ -34,11 +41,19 @@ LAYERS = ("nature", "water", "roads", "excluded_areas")
 STEPS = ("as PyPSA", "circles", "land around", "exact")
 
 
+@functools.lru_cache(maxsize=4)
 def on_plane(path: Path, crs: str) -> gpd.GeoDataFrame:
-    """With points every 0.05 degrees or 5 km, as the tool adds them."""
+    """Repaired, and with points every 0.05 degrees or 5 km, as the tool adds them."""
     shapes = gpd.read_file(path)
     piece = 0.05 if shapes.crs.is_geographic else 5000
-    shapes["geometry"] = shapes.geometry.force_2d().segmentize(piece)
+    flat = shapes.geometry.force_2d()
+    broken = ~flat.is_valid
+    if broken.any():
+        repaired = make_valid(np.asarray(flat[broken]), method="structure", keep_collapsed=False)
+        flat = flat.to_numpy()
+        flat[broken.to_numpy()] = repaired
+        flat = gpd.GeoSeries(flat, index=shapes.index, crs=shapes.crs)
+    shapes["geometry"] = flat.segmentize(piece)
     return shapes.to_crs(crs)
 
 
@@ -64,6 +79,65 @@ def exact_landcover(source: Path, target: Path, crs: str, bounds: tuple) -> None
         out.write(grid, 1)
 
 
+def heights_by_points(source: Path, crs: str, bounds: tuple, points: int = 10) -> np.ndarray:
+    """The average height of each cell, from points in it: no code of GDAL's averages."""
+    west, south, east, north = bounds
+    columns, rows = round((east - west) / CELL), round((north - south) / CELL)
+    x = west + (np.arange(columns * points) + 0.5) * CELL / points
+    grid = np.zeros((rows, columns), dtype=np.float64)
+    with rasterio.open(source) as raster:
+        values, to_place = raster.read(1), ~raster.transform
+        to_raster = Transformer.from_crs(crs, raster.crs, always_xy=True)
+    for row in range(rows):
+        for line in range(points):
+            y = np.full(x.size, north - (row + (line + 0.5) / points) * CELL)
+            column_at, row_at = to_place * to_raster.transform(x, y)
+            column_at = np.clip(np.floor(column_at).astype(int), 0, values.shape[1] - 1)
+            row_at = np.clip(np.floor(row_at).astype(int), 0, values.shape[0] - 1)
+            grid[row] += values[row_at, column_at].reshape(columns, points).mean(axis=1)
+    return grid / points
+
+
+def heights_by_gdal(source: Path, crs: str, bounds: tuple, pixel: float) -> np.ndarray:
+    west, south, east, north = bounds
+    columns, rows = round((east - west) / CELL), round((north - south) / CELL)
+    grid = np.full((rows, columns), np.nan, dtype=np.float32)
+    with rasterio.open(source) as raster:
+        reproject(
+            rasterio.band(raster, 1),
+            grid,
+            dst_transform=from_origin(west, north, CELL, CELL),
+            dst_crs=crs,
+            dst_nodata=np.nan,
+            resampling=Resampling.average if pixel < 0.99 * CELL else Resampling.bilinear,
+            tolerance=0,
+        )
+    return grid.astype(np.float64)
+
+
+def steep(heights: np.ndarray, limit: float) -> np.ndarray:
+    """Too steep, or not known. Sobel's weights are those of Horn's method."""
+    slope = np.hypot(sobel(heights, axis=0), sobel(heights, axis=1)) * 100 / (8 * CELL)
+    return ~(slope <= limit + 1e-3)
+
+
+def steep_map(place: Path, target: Path, used: dict, bounds: tuple) -> None:
+    west, north = bounds[0], bounds[3]
+    source, limit, crs = place / "elevation.tif", used["max_slope_pct"], used["crs"]
+    found = steep(heights_by_gdal(source, crs, bounds, used["elevation_cell_m"]), limit)
+    if place.name == "slope" and not target.exists():
+        other = steep(heights_by_points(source, crs, bounds), limit)[1:-1, 1:-1]
+        same = found[1:-1, 1:-1]
+        print(
+            f"Steep cells around {place.name}: {same.sum()}. With heights averaged from points:"
+            f" {other.sum()}. Not the same in both: {(same != other).sum()} of {same.size}.\n"
+        )
+    profile = {"driver": "GTiff", "count": 1, "dtype": "uint8", "crs": crs}
+    profile |= {"transform": from_origin(west, north, CELL, CELL), "compress": "deflate"}
+    with rasterio.open(target, "w", width=found.shape[1], height=found.shape[0], **profile) as out:
+        out.write(found.astype(np.uint8), 1)
+
+
 def excluder(place: Path, used: dict, crs: str, raster: Path, step: str) -> ExclusionContainer:
     container = ExclusionContainer(crs=crs, res=CELL)
     container.add_raster(raster, codes=used["classes"], invert=True)
@@ -74,10 +148,14 @@ def excluder(place: Path, used: dict, crs: str, raster: Path, step: str) -> Excl
             buffer=used["settlement_distance_m"],
             buffer_geometry="diamond" if step == "as PyPSA" else "circular",
         )
+    if used["max_slope_pct"] is not None:
+        container.add_raster(place / "steep.tif", codes=[1])
     for name in LAYERS:
         if not used[name]:
             continue
-        shapes, distance = on_plane(place / f"{name}.gpkg", crs), used[f"{name}_distance_m"]
+        # A copy: the shapes are kept for the next step.
+        shapes = on_plane(place / f"{name}.gpkg", crs).copy()
+        distance = used[f"{name}_distance_m"]
         if step == "exact" and distance > 0:
             # Arcs of as many pieces as the tool's. atlite's have about half.
             shapes["geometry"] = shapes.buffer(distance + 0.001, quad_segs=30)
@@ -112,6 +190,8 @@ def compare(place: Path, technology: str) -> list[dict]:
     )
     exact = place / "exact.tif"
     exact_landcover(place / "landcover.tif", exact, crs, bounds)
+    if used["max_slope_pct"] is not None:
+        steep_map(place, place / "steep.tif", used, bounds)
     rows = []
     for index, name in regions["name"].items():
         shape = regions.geometry.loc[[index]]

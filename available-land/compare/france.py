@@ -37,7 +37,6 @@ PUBLIC = {"onshore_wind": 140_409, "solar": 279_639}
 DEPARTMENTS = 96
 WFS = "https://data.geopf.fr/wfs"
 LAYERS = ("patrinat_sic:sic", "patrinat_zps:zps")
-PAGE = 100
 FIELDS = ("area_km2", "available_km2", "available_pct", "unknown_pct", "p_nom_max_mw", "mw_per_km2")
 
 
@@ -70,8 +69,8 @@ def landcover(folder: Path, source: str) -> None:
     ).Close()
 
 
-def _pages(layer: str) -> Iterator[dict]:
-    """Every site once. Sorted by id_mnhn: the other id isn't unique, and loses sites."""
+def pages(layer: str, key: str, size: int, wanted: str = "", fields: str = "") -> Iterator[dict]:
+    """Every feature once, sorted by its key: a field that must be unique, or some get lost."""
     seen: set[str] = set()
     total = None
     while total is None or len(seen) < total:
@@ -82,10 +81,14 @@ def _pages(layer: str) -> Iterator[dict]:
             "TYPENAMES": layer,
             "SRSNAME": "EPSG:2154",
             "OUTPUTFORMAT": "application/json",
-            "SORTBY": "id_mnhn",
-            "COUNT": PAGE,
+            "SORTBY": key,
+            "COUNT": size,
             "STARTINDEX": len(seen),
         }
+        if wanted:
+            query["CQL_FILTER"] = wanted
+        if fields:
+            query["PROPERTYNAME"] = fields
         for wait in (5, 20, None):
             try:
                 address = f"{WFS}?{urllib.parse.urlencode(query)}"
@@ -100,14 +103,14 @@ def _pages(layer: str) -> Iterator[dict]:
         if not page["features"]:
             break
         for feature in page["features"]:
-            name = feature["properties"]["id_mnhn"]
+            name = feature["properties"][key]
             if name in seen:
-                sys.exit(f"{layer} has the site {name} twice.")
+                sys.exit(f"{layer} has {name} twice.")
             seen.add(name)
             yield feature
     if len(seen) != total:
-        sys.exit(f"{layer} has {total} sites, but {len(seen)} came.")
-    print(f"{layer}: {total} sites", flush=True)
+        sys.exit(f"{layer} has {total} features, but {len(seen)} came.")
+    print(f"{layer}: {total} features", flush=True)
 
 
 def excluded_areas(folder: Path) -> None:
@@ -119,7 +122,8 @@ def excluded_areas(folder: Path) -> None:
     layer = target.CreateLayer("natura_2000", system, ogr.wkbMultiPolygon)
     layer.StartTransaction()
     for name in LAYERS:
-        for site in _pages(name):
+        # Not by the other id: it isn't unique.
+        for site in pages(name, "id_mnhn", 100):
             shape = ogr.CreateGeometryFromJson(json.dumps(site["geometry"]))
             shape.FlattenTo2D()
             if not shape.IsValid():

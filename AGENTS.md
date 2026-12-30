@@ -9,7 +9,7 @@ The first tool is `available-land`: how much land in each region could hold wind
 - The tools, their tests, their images and their releases.
 - **Not the protocol.** The manifest, the requests between Karta and a tool, and `karta_tool.py` belong to kartaCMS. `karta_tool.py` here is a copy from the Karta release named in `KARTA_VERSION`, and CI compares the two. Never edit it. To change it, write a request for kartaCMS: what a tool can't do today, which tool needs it, and the smallest change that helps. Then stop and tell the owner.
 - To take a newer copy, copy the whole file from a Karta release, change `KARTA_VERSION`, and run every test.
-- **The protocol will change.** It is experimental, and may move towards OGC API - Processes 1.0. Keep the calculation apart from it: `tool.py` uses only `job` and the manifest.
+- **The protocol will change.** It is experimental. Since Karta 0.15.0 it is OGC API - Processes 1.0 with a few additions. Keep the calculation apart from it: `tool.py` uses only `job` and the manifest.
 
 ## Rules that must hold
 

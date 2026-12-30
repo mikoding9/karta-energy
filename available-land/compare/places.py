@@ -99,6 +99,9 @@ def made_up(folder: Path) -> None:
     for row, column in rng.integers(0, SIDE - 12, (120, 2)):
         height, width = rng.integers(1, 12, 2)
         cells[row : row + height, column : column + width] = 50
+    # Hills of a few km, about as steep as the limit, and rough ground.
+    x, y = np.meshgrid(np.arange(SIDE) / 10, np.arange(SIDE) / 10)
+    heights = 500 + 200 * np.sin(x / 0.9) * np.cos(y / 1.1) + rng.normal(0, 5, (SIDE, SIDE))
     layers = {
         "regions": {name: blob(rng, 25_000) for name in "ABC"},
         "nature": {str(i): blob(rng, 3000) for i in range(12)},
@@ -108,20 +111,30 @@ def made_up(folder: Path) -> None:
     for name in ("made-up-metres", "made-up-degrees"):
         place = folder / name
         place.mkdir(parents=True)
-        path = str(place / "landcover.tif")
-        raster = gdal.GetDriverByName("MEM").Create("", SIDE, SIDE, 1, gdal.GDT_Byte)
-        raster.SetGeoTransform((LEFT, 100, 0, TOP, 0, -100))
-        raster.SetSpatialRef(system(3035))
-        raster.GetRasterBand(1).SetNoDataValue(255)
-        raster.GetRasterBand(1).WriteArray(cells)
-        if name.endswith("metres"):
-            gdal.Translate(path, raster).Close()
-        else:
-            pixel = 1 / 1008  # That of the Copernicus map.
-            gdal.Warp(path, raster, dstSRS="EPSG:4326", xRes=pixel, yRes=pixel).Close()
+        # In degrees with the pixels of the Copernicus maps of land cover and of heights.
+        for what, values, kind, none, pixel in (
+            ("landcover", cells, gdal.GDT_Byte, 255, 1 / 1008),
+            ("elevation", heights, gdal.GDT_Float32, -9999, 1 / 1200),
+        ):
+            path = str(place / f"{what}.tif")
+            raster = gdal.GetDriverByName("MEM").Create("", SIDE, SIDE, 1, kind)
+            raster.SetGeoTransform((LEFT, 100, 0, TOP, 0, -100))
+            raster.SetSpatialRef(system(3035))
+            raster.GetRasterBand(1).SetNoDataValue(none)
+            raster.GetRasterBand(1).WriteArray(values)
+            if name.endswith("metres"):
+                gdal.Translate(path, raster).Close()
+            else:
+                gdal.Warp(path, raster, dstSRS="EPSG:4326", xRes=pixel, yRes=pixel).Close()
         for layer, shapes in layers.items():
             write_shapes(place / f"{layer}.gpkg", shapes, 3035)
-        write_params(place, nature_distance_m=450, water_distance_m=120, roads_distance_m=230)
+        write_params(
+            place,
+            nature_distance_m=450,
+            water_distance_m=120,
+            roads_distance_m=230,
+            max_slope_pct=20,
+        )
 
 
 # --- Real ---------------------------------------------------------------------------------
