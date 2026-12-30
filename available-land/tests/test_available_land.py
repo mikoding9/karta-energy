@@ -121,6 +121,10 @@ class Place:
         options = {"left": -10, "top": 110, "nodata": None, "kind": gdal.GDT_Float32} | options
         self.raster(cells, name="elevation", **options)
 
+    def resource(self, cells: np.ndarray, **options: Any) -> None:
+        """Values of wind or sun, one for each cell of the region by default."""
+        self.raster(cells, name="resource", **({"kind": gdal.GDT_Float32} | options))
+
     def run(self, **params: Any) -> dict[str, dict[str, Any]]:
         work = Path(tempfile.mkdtemp(dir=self.folder))
         result = self.folder / "result.gpkg"
@@ -357,12 +361,17 @@ def test_blocks_change_nothing(place: Place, monkeypatch: pytest.MonkeyPatch) ->
     place.vector("excluded_areas", {"x": box(20, 20, 45.5, 33)})
     place.vector("roads", {"r": line((-5, 12.3), (40, 60.7), (110, 71))})
     place.heights(rng.random((120, 120)) * 20)
+    place.resource(rng.random((100, 100)) + 5)
     rules = {"max_slope_pct": 8, "roads_distance_m": 730, "excluded_areas_distance_m": 210}
     whole = place.run(**rules)
     assert 0 < whole["A"]["available_km2"] < 50
     monkeypatch.setattr(tool, "BLOCK", 7)
     monkeypatch.setattr(tool, "STRIP", 3)
-    assert place.run(**rules) == whole
+    parts = place.run(**rules)
+    for name in "AB":  # A sum of fractions depends a little on their order.
+        mean = whole[name].pop("resource_mean")
+        assert parts[name].pop("resource_mean") == pytest.approx(mean, rel=1e-12)
+    assert parts == whole
 
 
 def test_distances_against_every_pair_of_cells() -> None:
@@ -535,6 +544,79 @@ def test_every_rule_at_once_has_room_for_its_notes(place: Place) -> None:
     place.heights(np.zeros((6, 6)), left=0, top=100, size=1000)
     place.run(max_slope_pct=5)  # Fails when there are more than five.
     assert "more than 1 % of the land cover or the slope is unknown" in place.notes[1]
+    place.resource(np.zeros((100, 30)))
+    place.run(max_slope_pct=5)
+    assert len(place.notes) == 5
+    assert "no value of wind or sun" in " ".join(place.notes)
+    assert place.notes[-1].endswith("they were replaced: area_km2.")
+
+
+# --- Wind or sun on the land that is left -------------------------------------------------
+
+COLUMNS = np.tile(np.arange(100.0), (100, 1))
+"""The column of each cell of the region, as its value: 0 to 99."""
+
+
+def quality(found: dict[str, Any]) -> tuple[Any, Any]:
+    return found["resource_mean"], found["unknown_resource_pct"]
+
+
+def test_the_average_of_all_the_land(place: Place) -> None:
+    without = place.run()["A"]
+    assert quality(without) == (None, None)
+    place.resource(COLUMNS, unit="m/s")
+    found = place.run()["A"]
+    assert quality(found) == (49.5, 0)
+    assert place.used["resource"] is True
+    assert place.used["resource_unit"] == "m/s"
+    assert place.used["resource_cell_m"] == pytest.approx(100, abs=0.1)
+    same = {name: value for name, value in found.items() if "resource" not in name}
+    assert same.items() <= without.items()  # It changes no other number.
+
+
+def test_only_the_land_that_is_left_counts(place: Place) -> None:
+    place.resource(COLUMNS)
+    place.vector("nature", {"x": box(50, 0, 100, 100)}, epsg=3035)
+    assert quality(place.run()["A"]) == (24.5, 0)
+
+
+def test_each_region_has_its_own_average(place: Place) -> None:
+    shapes = {"all": box(0, 0, 100, 100), "left": box(0, 0, 10, 100), "right": box(90, 0, 100, 9)}
+    place.vector("regions", shapes, epsg=3035)
+    place.resource(COLUMNS)
+    found = place.run()
+    assert [quality(found[name])[0] for name in shapes] == [49.5, 4.5, 94.5]
+
+
+@pytest.mark.parametrize("hole", [-9999.0, math.nan, math.inf])
+def test_land_without_a_value_is_left_out(place: Place, hole: float) -> None:
+    # The left quarter has none. The others are 25 to 99.
+    cells = COLUMNS.copy()
+    cells[:, :25] = hole
+    place.resource(cells, nodata=-9999)
+    found = place.run()["A"]
+    assert quality(found) == (62, 25)
+    assert found["available_km2"] == 100
+    assert any("no value of wind or sun" in note for note in place.notes)
+
+
+def test_no_value_at_all_is_not_zero(place: Place) -> None:
+    place.resource(COLUMNS, left=500)
+    assert quality(place.run()["A"]) == (None, 100)
+    place.resource(COLUMNS)
+    place.vector("nature", {"x": box(-1, -1, 101, 101)}, epsg=3035)
+    assert quality(place.run()["A"]) == (None, None)  # No land is left.
+    place.resource(np.zeros((100, 100)), nodata=None)
+    del place.inputs["nature"]
+    assert quality(place.run()["A"]) == (0, 0)  # A real zero stays one.
+
+
+def test_finer_and_coarser_values(place: Place) -> None:
+    # Cells of 50 m, 0 and 2 in turn: 1 on average. Cells of 1 km with one value stay that value.
+    place.resource(np.indices((200, 200)).sum(axis=0) % 2 * 2.0, size=50)
+    assert quality(place.run()["A"]) == (1, 0)
+    place.resource(np.full((14, 14), 7.5), left=-20, top=120, size=1000)
+    assert quality(place.run()["A"]) == (7.5, 0)
 
 
 # --- Coordinate systems -------------------------------------------------------------------
@@ -688,7 +770,19 @@ def test_heights_it_cannot_use(place: Place) -> None:
     place.heights(flat, unit="ft")
     fails(place, "The heights are in ft. Convert them to metres.", max_slope_pct=5)
     place.heights(flat, left=5000)
-    fails(place, "The elevation has no heights where the regions are.", max_slope_pct=5)
+    fails(place, "The elevation has no values where the regions are.", max_slope_pct=5)
+
+
+def test_values_it_cannot_use(place: Place) -> None:
+    place.resource(COLUMNS, bands=2)
+    fails(place, "The raster of wind or sun must have one band, not 2.")
+    place.resource(COLUMNS, epsg=None)
+    fails(place, "The raster of wind or sun has no coordinate system.")
+    place.resource(COLUMNS)
+    raster = gdal.OpenEx(str(place.inputs["resource"]), gdal.OF_RASTER | gdal.OF_UPDATE)
+    raster.GetRasterBand(1).SetScale(0.1)
+    raster.Close()
+    fails(place, "is stored with a scale or an offset. Save it as plain values.")
 
 
 def test_overviews_are_not_read(place: Place) -> None:
@@ -731,6 +825,9 @@ def test_used(place: Place) -> None:
         "crs": "EPSG:3035",
         "max_slope_pct": None,
         "elevation_cell_m": None,
+        "resource": False,
+        "resource_cell_m": None,
+        "resource_unit": None,
         "nature": False,
         "nature_distance_m": 0,
         "water": False,

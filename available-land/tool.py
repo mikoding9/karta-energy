@@ -137,6 +137,17 @@ MANIFEST: dict[str, Any] = {
             "required": False,
             "whenAbsent": "Steep land counts as available, so the result will be too high.",
         },
+        {
+            "name": "resource",
+            "kind": "raster",
+            "title": "Wind or sun",
+            "description": (
+                "One band of values, such as average wind speed or solar output. Gives the average"
+                " over the available land, in the raster's own unit. It changes no other number."
+            ),
+            "required": False,
+            "whenAbsent": "The result says how much land there is, but not how windy or sunny.",
+        },
     ],
     "params": {
         "type": "object",
@@ -252,6 +263,12 @@ MANIFEST: dict[str, Any] = {
             {"name": "available_pct", "type": "number", "title": "Available land (%)"},
             {"name": "unknown_pct", "type": "number", "title": "Unknown land cover (%)"},
             {"name": "unknown_slope_pct", "type": "number", "title": "Unknown slope (%)"},
+            {"name": "resource_mean", "type": "number", "title": "Average wind or sun"},
+            {
+                "name": "unknown_resource_pct",
+                "type": "number",
+                "title": "Available land without a wind or sun value (%)",
+            },
             {"name": "p_nom_max_mw", "type": "number", "title": "Installable at most (MW)"},
             {"name": "technology", "type": "text", "title": "Technology"},
             {"name": "mw_per_km2", "type": "number", "title": "Megawatts per km²"},
@@ -526,24 +543,34 @@ def _landcover(path: Path) -> gdal.Dataset:
     return raster
 
 
-def _elevation(path: Path) -> gdal.Dataset:
+def _measured(path: Path, what: str) -> gdal.Dataset:
+    """A raster of measured values, not of classes."""
     raster = _open(path, "GTiff", gdal.OF_RASTER)
     if raster.RasterCount != 1:
-        raise fail(f"The elevation must have one band, not {raster.RasterCount}.")
+        raise fail(f"The {what} must have one band, not {raster.RasterCount}.")
     if raster.GetSpatialRef() is None:
-        raise fail("The elevation has no coordinate system.")
+        raise fail(f"The {what} has no coordinate system.")
     band = raster.GetRasterBand(1)
     if gdal.DataTypeIsComplex(band.DataType):
-        raise fail("The elevation must have heights in metres, but it has complex numbers.")
+        raise fail(f"The {what} must have plain numbers, but it has complex ones.")
+    if band.GetScale() not in (None, 1) or band.GetOffset() not in (None, 0):
+        raise fail(f"The {what} is stored with a scale or an offset. Save it as plain values.")
+    return raster
+
+
+def _elevation(path: Path) -> gdal.Dataset:
+    raster = _measured(path, "elevation")
+    band = raster.GetRasterBand(1)
     if band.GetUnitType().strip().lower() not in ("", "m", "metre", "metres", "meter", "meters"):
         raise fail(f"The heights are in {band.GetUnitType()[:20]}. Convert them to metres.")
-    if band.GetScale() not in (None, 1) or band.GetOffset() not in (None, 0):
-        raise fail("The heights are stored with a scale or an offset. Save them as plain metres.")
     return raster
 
 
 def _pixel(
-    raster: gdal.Dataset, system: osr.SpatialReference, extent: tuple[float, float, float, float]
+    raster: gdal.Dataset,
+    what: str,
+    system: osr.SpatialReference,
+    extent: tuple[float, float, float, float],
 ) -> float:
     """The size of a raster's cells on the plane, in metres, in the middle of the regions."""
     west, east, south, north = extent
@@ -559,14 +586,14 @@ def _pixel(
         x1, y1, _ = to_plane.TransformPoint(x + a, y + d)
         x2, y2, _ = to_plane.TransformPoint(x + b, y + e)
     except RuntimeError:
-        raise fail(NO_HEIGHTS) from None
+        raise fail(ELSEWHERE.format(what)) from None
     size = math.sqrt(abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)))
     if not (math.isfinite(size) and size > 0):
-        raise fail(NO_HEIGHTS)
+        raise fail(ELSEWHERE.format(what))
     return size
 
 
-NO_HEIGHTS = "The elevation has no heights where the regions are. Is it a map of another place?"
+ELSEWHERE = "The {} has no values where the regions are. Is it a map of another place?"
 
 
 # --- The grid -----------------------------------------------------------------------------
@@ -601,6 +628,31 @@ class Grid:
         dataset = gdal.GetDriverByName("MEM").Create("", columns, rows, 1, gdal.GDT_Byte)
         dataset.SetGeoTransform((west, self.cell, 0, north, 0, -self.cell))
         return dataset
+
+
+def _on_grid(
+    raster: gdal.Dataset, pixel: float, grid: Grid, system: osr.SpatialReference, ring: int
+) -> gdal.Dataset:
+    """Measured values on the grid, with a ring of cells around it. Read as they are asked for.
+
+    Smaller cells are averaged, and between larger ones the value is interpolated."""
+    return gdal.Warp(
+        "",
+        raster,
+        format="VRT",
+        dstSRS=system,
+        outputBounds=grid.bounds(-ring, -ring, grid.columns + 2 * ring, grid.rows + 2 * ring),
+        xRes=grid.cell,
+        yRes=grid.cell,
+        resampleAlg="average" if pixel < 0.99 * grid.cell else "bilinear",
+        overviewLevel="NONE",
+        errorThreshold=0,
+        outputType=gdal.GDT_Float32,
+        workingType=gdal.GDT_Float32,
+        dstNodata=math.nan,
+        warpMemoryLimit=64,
+        options=["-novshift"],
+    )
 
 
 @dataclass(frozen=True)
@@ -688,6 +740,10 @@ class Count:
     available: int = 0
     unknown: int = 0
     unknown_slope: int = 0
+    measured: int = 0
+    """Available cells with a value of wind or sun."""
+    resource: float = 0.0
+    """The sum of those values."""
 
 
 # --- The run ------------------------------------------------------------------------------
@@ -765,8 +821,8 @@ class Counter:
         landcover: gdal.Dataset,
         regions: ogr.Layer,
         kept_out: list[ogr.Layer],
-        elevation: gdal.Dataset | None,
-        pixel: float,
+        elevation: tuple[gdal.Dataset, float] | None,
+        resource: tuple[gdal.Dataset, float] | None,
         choices: Choices,
     ) -> None:
         self.grid = grid
@@ -800,24 +856,9 @@ class Counter:
             dstNodata=UNKNOWN,
             warpMemoryLimit=64,
         )
-        # The heights on the same grid, with the one cell around it that a slope needs.
-        self.heights = elevation and gdal.Warp(
-            "",
-            elevation,
-            format="VRT",
-            dstSRS=system,
-            outputBounds=grid.bounds(-1, -1, grid.columns + 2, grid.rows + 2),
-            xRes=choices.cell,
-            yRes=choices.cell,
-            resampleAlg="average" if pixel < 0.99 * choices.cell else "bilinear",
-            overviewLevel="NONE",
-            errorThreshold=0,
-            outputType=gdal.GDT_Float32,
-            workingType=gdal.GDT_Float32,
-            dstNodata=math.nan,
-            warpMemoryLimit=64,
-            options=["-novshift"],
-        )
+        # With the one cell around the grid that a slope needs.
+        self.heights = elevation and _on_grid(*elevation, grid, system, ring=1)
+        self.resource = resource and _on_grid(*resource, grid, system, ring=0)
         self._memory = ogr.GetDriverByName("MEM").CreateDataSource("")
         self._system = system
 
@@ -849,6 +890,11 @@ class Counter:
         if self.heights is not None:
             gentle, unknown_slope = self._slopes(block)
             available &= gentle
+        resource = None
+        if self.resource is not None:
+            resource = self.resource.GetRasterBand(1).ReadAsArray(
+                block.column, block.row, block.columns, block.rows
+            )
         any_region = np.zeros_like(available)
         for feature_id, rows, columns, mask in self._regions_in(block):
             count = self.counts[feature_id]
@@ -859,6 +905,11 @@ class Counter:
                 without = int(np.count_nonzero(unknown_slope[rows, columns] & mask))
                 count.unknown_slope += without
                 self.slope_seen |= without < np.count_nonzero(mask)
+            if resource is not None:
+                values = resource[rows, columns][available[rows, columns] & mask]
+                values = values[np.isfinite(values)]
+                count.measured += values.size
+                count.resource += float(values.sum(dtype=np.float64))
             any_region[rows, columns] |= mask
         self.found.update(np.unique(inside[any_region & ~unknown]).tolist())
 
@@ -934,10 +985,13 @@ def run(job: karta_tool.Job) -> None:
             )
         )
     landcover = _landcover(job.inputs["landcover"])
-    elevation, pixel = None, 0.0
+    elevation = resource = None
     if "elevation" in job.inputs:
-        elevation = _elevation(job.inputs["elevation"])
-        pixel = _pixel(elevation, system, extent)
+        heights = _elevation(job.inputs["elevation"])
+        elevation = heights, _pixel(heights, "elevation", system, extent)
+    if "resource" in job.inputs:
+        measured = _measured(job.inputs["resource"], "raster of wind or sun")
+        resource = measured, _pixel(measured, "raster of wind or sun", system, extent)
 
     plane = gdal.GetDriverByName("GPKG").Create(
         str(job.folder / "plane.gpkg"), 0, 0, 0, gdal.GDT_Unknown
@@ -968,7 +1022,7 @@ def run(job: karta_tool.Job) -> None:
             " or fewer regions."
         )
 
-    counter = Counter(grid, system, landcover, regions, kept_out, elevation, pixel, choices)
+    counter = Counter(grid, system, landcover, regions, kept_out, elevation, resource, choices)
     counter.counts = {feature.GetFID(): Count() for feature in regions}
     for number, block in enumerate(blocks):
         job.progress(0.1 + 0.8 * number / len(blocks), "Counting cells")
@@ -977,10 +1031,10 @@ def run(job: karta_tool.Job) -> None:
     if any(count.cells for count in counts):
         _check_classes(counter, choices)
         if elevation is not None and not counter.slope_seen:
-            raise fail(NO_HEIGHTS)
+            raise fail(ELSEWHERE.format("elevation"))
 
     job.progress(0.9, "Writing the result")
-    small, unknown, replaced = _write(job, regions, counter, choices)
+    small, unknown, unmeasured, replaced = _write(job, regions, counter, choices)
 
     job.used |= {
         "technology": choices.technology,
@@ -992,7 +1046,10 @@ def run(job: karta_tool.Job) -> None:
         "cell_m": choices.cell,
         "crs": job.params["crs"] if job.params["crs"].lower() != "auto" else system.ExportToProj4(),
         "max_slope_pct": choices.max_slope,
-        "elevation_cell_m": round(pixel, 1) if elevation is not None else None,
+        "elevation_cell_m": round(elevation[1], 1) if elevation else None,
+        "resource": resource is not None,
+        "resource_cell_m": round(resource[1], 1) if resource else None,
+        "resource_unit": resource[0].GetRasterBand(1).GetUnitType()[:40] if resource else None,
     }
     for name in KEPT_OUT:
         job.used[name] = name in job.inputs
@@ -1020,13 +1077,23 @@ def run(job: karta_tool.Job) -> None:
         )
     elif off > 0.02:
         job.note(f"Distances are up to {off:.0%} wrong in this coordinate system.")
-    if pixel > 1.5 * choices.cell:
+    if unmeasured:
         job.note(
-            f"The elevation has cells of about {pixel:.0f} m, larger than the grid's"
+            f"{_named(unmeasured)}: more than 1 % of the available land has no value of wind or"
+            " sun. The average leaves it out."
+        )
+    if elevation and elevation[1] > 1.5 * choices.cell:
+        job.note(
+            f"The elevation has cells of about {elevation[1]:.0f} m, larger than the grid's"
             f" {choices.cell:g} m. It misses short steep slopes, so the result can be too high."
         )
-    if replaced and len(job.notes) < karta_tool.NOTES:
+    if replaced:
         job.note(f"The regions had these fields already; they were replaced: {_listed(replaced)}.")
+    if len(job.notes) > karta_tool.NOTES:
+        last = karta_tool.NOTES - 1
+        together = " ".join(job.notes[last:])
+        del job.notes[last:]
+        job.note(together)
 
 
 def _check_classes(counter: Counter, choices: Choices) -> None:
@@ -1053,9 +1120,10 @@ def _named(names: list[str]) -> str:
 
 def _write(
     job: karta_tool.Job, plane: ogr.Layer, counter: Counter, choices: Choices
-) -> tuple[list[str], dict[str, list[str]], list[str]]:
+) -> tuple[list[str], dict[str, list[str]], list[str], list[str]]:
     """The regions with the numbers. Gives those without a cell, those where much is unknown (by
-    what that is), and the fields that were replaced."""
+    what that is), those where much of the available land has no value of wind or sun, and the
+    fields that were replaced."""
     source = _open(job.inputs["regions"], "GPKG", gdal.OF_VECTOR)
     layer = source.GetLayer(0)
     definition = layer.GetLayerDefn()
@@ -1088,6 +1156,7 @@ def _write(
         result.CreateField(ogr.FieldDefn(name, OUTPUT_TYPES[kind]))
 
     small: list[str] = []
+    unmeasured: list[str] = []
     unknown: dict[str, list[str]] = {"land cover": [], "slope": []}
     square_km = choices.cell**2 / 1e6
     result.StartTransaction()
@@ -1118,6 +1187,13 @@ def _write(
                 copy["p_nom_max_mw"] = available * choices.mw_per_km2
                 if count.unknown > 0.01 * count.cells:
                     unknown["land cover"].append(name)
+                if counter.resource is not None and count.available:
+                    without = count.available - count.measured
+                    copy["unknown_resource_pct"] = 100 * without / count.available
+                    if count.measured:
+                        copy["resource_mean"] = count.resource / count.measured
+                    if without > 0.01 * count.available:
+                        unmeasured.append(name)
                 if counter.heights is not None:
                     copy["unknown_slope_pct"] = 100 * count.unknown_slope / count.cells
                     if count.unknown_slope > 0.01 * count.cells:
@@ -1125,7 +1201,7 @@ def _write(
         result.CreateFeature(copy)
     result.CommitTransaction()
     target.Close()
-    return small, unknown, replaced
+    return small, unknown, unmeasured, replaced
 
 
 if __name__ == "__main__":
