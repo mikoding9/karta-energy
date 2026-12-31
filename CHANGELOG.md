@@ -2,6 +2,16 @@
 
 All tools share one version. The tools are experimental.
 
+## Unreleased
+
+### node-areas
+
+- New tool: the land nearest to each node of a grid, cut at your boundaries. Its result can be the regions of `available-land`. `deploy/compose.node-areas.yaml` adds it to a Karta that has the first tool.
+
+### available-land
+
+- Nothing changed in what it does. Code that both tools need moved to `shared.py`.
+
 ## 0.2.0
 
 **Needs Karta 0.15.0 or later:** the tools speak its new protocol, OGC API - Processes 1.0. `deploy/compose.karta-energy.yaml` adds them to a Karta that you host yourself.

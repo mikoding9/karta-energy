@@ -119,11 +119,12 @@ jobs:
       - name: The manifest and the protocol, as it will run
         run: >-
           docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL
-          --security-opt no-new-privileges "$BUILT" python3 tool.py check
+          --security-opt no-new-privileges "$BUILT" sh -c
+          "python3 tool.py check && python3 node_areas.py check"
       - name: Tests on places counted by hand
         run: |
           docker run --rm --user 0 -v "$PWD:/tools:ro" "$BUILT" sh -c \
-            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"
+            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests /tools/node-areas/tests"
       - name: List what is in it (SBOM)
         env:
           ARCH: ${{ matrix.arch }}

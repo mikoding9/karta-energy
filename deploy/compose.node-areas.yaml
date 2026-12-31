@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Adds the tool node-areas beside available-land. EXPERIMENTAL. It needs karta-energy 0.3.0 or
+# later: the image of 0.2.0 doesn't have this tool.
+#
+# 1. Copy this file and compose.karta-energy.yaml into the deploy folder of your Karta.
+# 2. In Karta's .env, name both, in this order:
+#      COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml:deploy/compose.node-areas.yaml
+# 3. docker compose up -d
+#
+# It is the same image with another program, in a container of its own with the same limits.
+
+services:
+  karta-worker:
+    environment:
+      # With tools of your own beside these, set KARTA_TOOLS in .env and name all of them.
+      KARTA_TOOLS: ${KARTA_TOOLS:-available-land=http://karta-energy:8080,node-areas=http://karta-node-areas:8080}
+
+  karta-node-areas:
+    extends:
+      file: compose.karta-energy.yaml
+      service: karta-energy
+    command: ["python3", "node_areas.py"]

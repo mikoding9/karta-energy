@@ -2,7 +2,7 @@
 
 Energy tools for [kartaCMS](https://github.com/mikoding9/kartacms). Each tool is a container that Karta runs as one step of a recipe: it gets layers and settings, and gives back one new layer of points, lines or areas. Each also works without Karta, from the command line.
 
-The first tool is `available-land`: how much land in each region could hold wind or solar parks, and how many megawatts at most.
+There are two tools. `available-land`: how much land in each region could hold wind or solar parks, and how many megawatts at most. `node-areas`: which land is nearest to which node of a grid.
 
 ## What belongs here
 
@@ -27,7 +27,7 @@ The first tool is `available-land`: how much land in each region could hold wind
 
 - Python 3.11 or newer. GDAL and NumPy only, from the GDAL image. A new dependency needs a reason that the owner accepts.
 - `ruff` for lint and format, `pytest` for tests.
-- One folder for each tool: `tool.py`, `Dockerfile`, `README.md`, `tests/`.
+- One folder for each tool: `tool.py`, `README.md`, `tests/`. What tools share is in `shared.py`. `available-land/Dockerfile` makes the one image with all of them.
 - Base images and GitHub Actions are pinned by digest. The container runs as a normal user, read only, without rights.
 - In order of weight: few resources, easy to maintain, fast.
 

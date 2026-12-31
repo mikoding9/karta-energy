@@ -134,7 +134,7 @@ jobs:
           mkdir old new
           git show "$OLD:available-land/tool.py" > old/tool.py
           git show "$OLD:karta_tool.py" > old/karta_tool.py
-          cp available-land/tool.py karta_tool.py new/
+          cp available-land/tool.py karta_tool.py shared.py new/
           for technology in onshore_wind solar; do
             echo "{\"technology\": \"$technology\", \"region_field\": \"name\"}" > france/params.json
             for version in old new; do

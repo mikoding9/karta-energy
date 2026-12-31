@@ -70,7 +70,7 @@ class Place:
         path = self.folder / f"{name}.gpkg"
         path.unlink(missing_ok=True)
         target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
-        system, plane = tool._system(f"EPSG:{epsg}"), tool._system("EPSG:3035")
+        system, plane = tool.coordinate_system(f"EPSG:{epsg}"), tool.coordinate_system("EPSG:3035")
         layer = target.CreateLayer(name, system, ogr.wkbUnknown, list(options))
         layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
         for field, value in fields.items():
@@ -108,7 +108,7 @@ class Place:
         target = gdal.GetDriverByName("GTiff").Create(str(path), columns, rows, bands, kind)
         target.SetGeoTransform((X + left * 100, size, 0, Y + top * 100, 0, -size))
         if epsg:
-            target.SetSpatialRef(tool._system(f"EPSG:{epsg}"))
+            target.SetSpatialRef(tool.coordinate_system(f"EPSG:{epsg}"))
         if nodata is not None:
             target.GetRasterBand(1).SetNoDataValue(nodata)
         target.GetRasterBand(1).SetUnitType(unit)
@@ -498,8 +498,8 @@ def test_shapes_too_far_away_are_left_out(place: Place) -> None:
     place.vector("nature", shapes | {"near": box(102, 0, 104, 100)}, epsg=3035)
     work = gdal.GetDriverByName("GPKG").Create(str(place.folder / "w.gpkg"), 0, 0, 0)
     extent = (X, X + 10_000, Y, Y + 10_000)
-    plane = tool._system("EPSG:3035")
-    kept = tool._to_plane(
+    plane = tool.coordinate_system("EPSG:3035")
+    kept = tool.to_plane(
         place.inputs["nature"], "nature", work, "n", plane, distance=260, extent=extent
     )
     assert kept.GetFeatureCount() == 1
@@ -653,7 +653,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
     path = place.folder / "regions.gpkg"
     path.unlink()
     target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
-    layer = target.CreateLayer("r", tool._system("EPSG:4326"), ogr.wkbPolygon)
+    layer = target.CreateLayer("r", tool.coordinate_system("EPSG:4326"), ogr.wkbPolygon)
     layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
     feature = ogr.Feature(layer.GetLayerDefn())
     feature["name"] = "K"
@@ -664,7 +664,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
     cells = np.full((30, 30), 40)
     raster = gdal.GetDriverByName("GTiff").Create(str(place.inputs["landcover"]), 30, 30, 1)
     raster.SetGeoTransform((36.9, 0.01, 0, 0.2, 0, -0.01))
-    raster.SetSpatialRef(tool._system("EPSG:4326"))
+    raster.SetSpatialRef(tool.coordinate_system("EPSG:4326"))
     raster.GetRasterBand(1).WriteArray(cells)
     raster.Close()
     found = place.run(crs="auto")["K"]
@@ -677,7 +677,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
 def test_long_borders_follow_the_map(place: Place) -> None:
     # A box of 10 by 2 degrees with corners only. Its area on the ellipsoid, with borders along
     # the parallels, is known: not that of the straight lines between the corners on the plane.
-    wgs84 = tool._system("EPSG:4326")
+    wgs84 = tool.coordinate_system("EPSG:4326")
     box_ = ogr.CreateGeometryFromWkt("POLYGON ((20 55, 30 55, 30 57, 20 57, 20 55))")
     fine = box_.Clone()
     fine.Segmentize(0.001)
