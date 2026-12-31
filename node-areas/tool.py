@@ -37,7 +37,7 @@ from shared import (
 MANIFEST: dict[str, Any] = {
     "contract": 1,
     "name": "node-areas",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "title": "Areas around the nodes of a grid",
     "description": (
         "The land that is nearer to each node, such as a substation, than to any other. Use the"

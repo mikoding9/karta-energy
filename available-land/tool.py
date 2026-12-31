@@ -78,7 +78,7 @@ CLASS = {"type": "integer", "minimum": -32768, "maximum": 65535}
 MANIFEST: dict[str, Any] = {
     "contract": 1,
     "name": "available-land",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "title": "Available land for wind or solar",
     "description": (
         "How much land in each region could hold wind or solar parks, and how many megawatts at"
