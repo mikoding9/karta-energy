@@ -29,6 +29,7 @@ from shared import (
     named,
     open_file,
     prepare_gdal,
+    repaired,
     stretch,
     to_plane,
 )
@@ -342,12 +343,12 @@ def _diagram(every: np.ndarray) -> list[ogr.Geometry]:
 
 
 def _moved(cell: ogr.Geometry, dx: float, dy: float) -> ogr.Geometry:
-    ring = ogr.Geometry(ogr.wkbLinearRing)
+    """A cell is convex, so it is the hull of its corners. That is valid even where corners less
+    than a nanometre apart change their order when the coordinates are rounded."""
+    corners = ogr.Geometry(ogr.wkbMultiPoint)
     for x, y, *_ in cell.GetGeometryRef(0).GetPoints():
-        ring.AddPoint_2D(x + dx, y + dy)
-    moved = ogr.Geometry(ogr.wkbPolygon)
-    moved.AddGeometry(ring)
-    return moved
+        corners.AddGeometry(_as_point(x + dx, y + dy))
+    return corners.ConvexHull()
 
 
 def _polygons(geometry: ogr.Geometry | None) -> ogr.Geometry | None:
@@ -492,8 +493,11 @@ def _write(
     with gdal.quiet_errors():
         valid = shape.IsValid()
     if not valid:
-        # Where many areas meet, corners less than a nanometre apart can change their order.
-        shape = _polygons(shape.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"]))
+        # Corners less than a nanometre apart can also change their order here.
+        size = shape.GetArea()
+        shape = _polygons(repaired(shape))
+        if shape is None or abs(shape.GetArea() / size - 1) > 1e-6:
+            raise RuntimeError("a shape was lost when it was converted")
     feature.SetGeometryDirectly(ogr.ForceToMultiPolygon(shape))
     result.CreateFeature(feature)
 

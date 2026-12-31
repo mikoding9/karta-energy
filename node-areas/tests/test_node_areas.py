@@ -256,7 +256,10 @@ def test_another_equal_area_system(place: Place) -> None:
     assert place.used["crs"].startswith("+proj=laea")
 
 
-@pytest.mark.parametrize(("count", "radius"), [(16, 0.1), (24, 4.0), (60, 4.9), (200, 1.0)])
+@pytest.mark.parametrize(
+    ("count", "radius"),
+    [(16, 0.1), (24, 4.0), (60, 4.9), (84, 0.0016), (92, 0.0025), (108, 2.32), (200, 1.0)],
+)
 def test_nodes_on_a_circle(place: Place, count: int, radius: float) -> None:
     # GEOS can draw overlapping cells for these.
     turn = 2 * np.pi * np.arange(count) / count

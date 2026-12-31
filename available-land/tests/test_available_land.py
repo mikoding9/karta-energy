@@ -24,6 +24,7 @@ import numpy as np  # noqa: E402
 from osgeo import gdal, ogr, osr  # noqa: E402
 
 import karta_tool  # noqa: E402
+import shared  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location("available_land_tool", HERE / "tool.py")
 assert SPEC and SPEC.loader
@@ -796,6 +797,30 @@ def test_overviews_are_not_read(place: Place) -> None:
     raster.Close()
     place.run()
     fails(place, "The land cover has", classes=[60])
+
+
+def test_a_shape_with_corners_almost_in_one_place_is_not_lost(place: Place) -> None:
+    # Triangles whose tip has a few corners within some nanometres of each other, in any order.
+    # Of about one in a thousand GDAL's usual repair keeps nothing.
+    lost = 0
+    random = np.random.default_rng(3)
+    with gdal.quiet_errors():
+        for _ in range(4000):
+            count = int(random.integers(3, 7))
+            tip = random.integers(-3, 4, (count, 2)) * 1e-9 * 10 ** random.integers(0, 2)
+            turn = random.random() * 2 * math.pi
+            far = [(10_000 * math.cos(way), 10_000 * math.sin(way)) for way in (turn, turn + 0.8)]
+            corners = [*tip, *(far if random.random() < 0.5 else far[::-1])]
+            ring = ", ".join(f"{X + x:.17g} {Y + y:.17g}" for x, y in [*corners, corners[0]])
+            shape = ogr.CreateGeometryFromWkt(f"POLYGON (({ring}))")
+            if shape.IsValid():
+                continue
+            alone = shape.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"])
+            lost += alone is None or alone.GetArea() < 1e6
+            kept = shared.clean_shape(shape, "regions", False)
+            assert kept is not None
+            assert kept.GetArea() == pytest.approx(5e7 * math.sin(0.8), rel=1e-6)
+    assert lost  # Or this test shows nothing.
 
 
 def test_the_command_line(place: Place, tmp_path: Path) -> None:

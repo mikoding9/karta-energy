@@ -129,6 +129,23 @@ def open_file(path: Path, driver: str, kind: int) -> gdal.Dataset:
         raise fail(f"A file can't be read: {error}") from None
 
 
+def repaired(geometry: ogr.Geometry) -> ogr.Geometry | None:
+    """A valid shape of the same land. Overlapping parts count once."""
+    shape = geometry.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"])
+    # GEOS can lose nearly all of a shape whose corners are less than a nanometre apart. The
+    # other method keeps it, but makes holes of overlaps. So it is only for what was lost.
+    lines = geometry.MakeValid(["METHOD=LINEWORK"])
+    if lines is None or lines.GetArea() == 0:
+        return shape
+    if shape is not None and shape.GetArea() > 0.01 * lines.GetArea():
+        return shape
+    kept = ogr.Geometry(ogr.wkbMultiPolygon)
+    for part in ogr.ForceToMultiPolygon(lines):
+        if ogr.GT_Flatten(part.GetGeometryType()) == ogr.wkbPolygon:
+            kept.AddGeometry(part)
+    return kept
+
+
 def clean_shape(geometry: ogr.Geometry | None, what: str, lines: bool) -> ogr.Geometry | None:
     """The valid polygons, or lines where they are allowed. Nothing for an empty geometry."""
     if geometry is None or geometry.IsEmpty():
@@ -145,7 +162,7 @@ def clean_shape(geometry: ogr.Geometry | None, what: str, lines: bool) -> ogr.Ge
         )
     if not geometry.IsValid():
         # Overlapping parts would cancel each other out when they are drawn on the grid.
-        geometry = geometry.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"])
+        geometry = repaired(geometry)
     return None if geometry is None or geometry.IsEmpty() else geometry
 
 
