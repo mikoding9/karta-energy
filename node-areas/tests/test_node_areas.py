@@ -2,9 +2,12 @@
 
 They need GDAL's Python, which the tool's image has (README.md, Tests)."""
 
+import contextlib
 import importlib.util
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -137,6 +140,28 @@ def close(**wanted: float) -> Any:
     return pytest.approx(wanted, abs=1e-3)
 
 
+def state(path: Path, change: str) -> None:
+    """Changes what a file says about itself."""
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        assert db.execute(change).rowcount == 1
+
+
+def lonlat(place: Place, name: str, shapes: dict[str, str]) -> None:
+    """A layer in degrees, with shapes that EPSG:3035 may not reach."""
+    path = place.folder / f"{name}.gpkg"
+    path.unlink(missing_ok=True)
+    target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
+    layer = target.CreateLayer(name, shared.coordinate_system("EPSG:4326"), ogr.wkbUnknown)
+    layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
+    for label, wkt in shapes.items():
+        feature = ogr.Feature(layer.GetLayerDefn())
+        feature["name"] = label
+        feature.SetGeometryDirectly(ogr.CreateGeometryFromWkt(wkt))
+        layer.CreateFeature(feature)
+    target.Close()
+    place.inputs[name] = path
+
+
 def fails(place: Place, message: str, **params: Any) -> None:
     with pytest.raises(karta_tool.ToolError) as error:
         place.run(**params)
@@ -231,6 +256,33 @@ def test_another_equal_area_system(place: Place) -> None:
     assert place.used["crs"].startswith("+proj=laea")
 
 
+@pytest.mark.parametrize(("count", "radius"), [(16, 0.1), (24, 4.0), (60, 4.9), (200, 1.0)])
+def test_nodes_on_a_circle(place: Place, count: int, radius: float) -> None:
+    # GEOS can draw overlapping cells for these.
+    turn = 2 * np.pi * np.arange(count) / count
+    points = np.column_stack([5 + radius * np.cos(turn), 5 + radius * np.sin(turn)])
+    place.nodes(*((f"n{number}", x, y) for number, (x, y) in enumerate(points)))
+    areas = place.areas()
+    assert len(areas) == count
+    assert sum(areas.values()) == pytest.approx(100, abs=1e-4)
+    # A quarter turn gives the same picture.
+    for number in range(count):
+        other = areas[f"n{(number + count // 4) % count}"]
+        assert areas[f"n{number}"] == pytest.approx(other, abs=2e-3)
+
+
+def test_a_far_node_is_only_left_out(place: Place) -> None:
+    lonlat(place, "nodes", {"far": "POINT (-170 -52)", "A": "POINT (26 59)"})
+    plane = osr.CoordinateTransformation(
+        shared.coordinate_system("EPSG:4326"), shared.coordinate_system("EPSG:3035")
+    )
+    x, y, _ = plane.TransformPoint(26, 59)
+    left, bottom = (x - X) / 1000 - 5, (y - Y) / 1000 - 5
+    place.boundaries(box(left, bottom, left + 10, bottom + 10))
+    assert place.areas() == close(A=100)
+    assert place.notes[0].startswith("Outside the boundaries, so left out: far.")
+
+
 # --- Boundaries ---------------------------------------------------------------------------
 
 
@@ -273,11 +325,61 @@ def test_overlapping_boundaries(place: Place) -> None:
     assert place.areas(cross_boundaries=True) == close(A=50, B=50)
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_an_enclave_that_is_not_cut_out(place: Place, turned: bool) -> None:
+    shapes = [box(0, 0, 100, 100), box(50, 50, 50.7, 50.7)]
+    place.boundaries(*(reversed(shapes) if turned else shapes))
+    place.nodes(("around", 20, 50), ("enclave", 50.3, 50.3))
+    assert place.areas() == close(around=10000, enclave=0.49)
+    assert place.notes == ["The boundaries overlap by 0.49 km². That land can be in two areas."]
+
+
+def test_what_a_file_says_about_its_extent_is_not_trusted(place: Place) -> None:
+    place.nodes(("A", 2, 5), ("B", 6, 5))
+    wanted = place.areas(crs="auto")
+    system = place.used["crs"]
+    state(
+        place.inputs["boundaries"],
+        "UPDATE gpkg_contents SET min_x = -60, min_y = 0, max_x = 60, max_y = 60",
+    )
+    assert place.areas(crs="auto") == wanted
+    assert place.used["crs"] == system
+    assert re.search(r"lat_0=5\d", system)
+
+
+def test_many_boundaries_need_little_memory(place: Place, tmp_path: Path) -> None:
+    # Each polygon is drawn on its own. What that needs must be given back.
+    squares = [(x, y) for x in range(20) for y in range(20)]
+    place.boundaries(*(box(x, y, x + 1, y + 1) for x, y in squares))
+    place.nodes(*((f"{x} {y} {n}", x + n, y + 0.5) for x, y in squares for n in (0.25, 0.75)))
+    (tmp_path / "p.json").write_text(json.dumps({"node_field": "name"}))
+    files = [f"--input={name}={path}" for name, path in place.inputs.items()]
+    program = (
+        "import resource, runpy, sys; sys.argv = sys.argv[1:];\n"
+        "try: runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        "finally: print(max(resource.getrusage(who).ru_maxrss for who in"
+        " (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)), file=sys.stderr)"
+    )
+    command = [sys.executable, "-c", program, str(HERE / "tool.py"), "run", *files]
+    done = subprocess.run(  # noqa: S603
+        [*command, "--params", "p.json", "--out", "r.gpkg"],
+        cwd=tmp_path,
+        env=os.environ | {"PYTHONPATH": str(HERE.parent)},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert int(done.stderr.split()[-1]) < 400_000  # kB. It was over 1 GB.
+    dataset = gdal.OpenEx(str(tmp_path / "r.gpkg"))
+    found = [feature["area_km2"] for feature in dataset.GetLayer(0)]
+    assert found == pytest.approx([0.5] * 800, abs=1e-5)
+
+
 def test_a_small_overlap_is_said(place: Place) -> None:
     place.boundaries(box(0, 0, 50.002, 100), box(50, 0, 100, 100))
     place.nodes(("A", 20, 5), ("B", 80, 5))
     place.run()
-    assert place.notes == ["The boundaries overlap by 0.20 km². That land is in two areas."]
+    assert place.notes == ["The boundaries overlap by 0.20 km². That land can be in two areas."]
 
 
 # --- Nodes --------------------------------------------------------------------------------
@@ -321,6 +423,13 @@ def test_fields_are_kept(place: Place) -> None:
     assert found["A"]["operator"] == "grid"
     assert found["A"]["area_km2"] == pytest.approx(40, abs=1e-3)
     assert place.notes == ["The nodes had these fields already; they were replaced: area_km2."]
+
+
+def test_fields_named_like_the_columns_of_the_result(place: Place) -> None:
+    place.nodes(("A", 2, 5), ("B", 6, 5), karta_fid="x", karta_geom="y")
+    found = place.run()
+    assert (found["A"]["karta_fid"], found["A"]["karta_geom"]) == ("x", "y")
+    assert found["A"]["area_km2"] == pytest.approx(40, abs=1e-3)
 
 
 def test_whole_numbers_as_names(place: Place) -> None:
@@ -372,7 +481,8 @@ def test_bad_nodes(place: Place) -> None:
 def test_too_many_nodes(place: Place, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool, "MAX_NODES", 1)
     place.nodes(("A", 2, 5), ("B", 6, 5))
-    fails(place, "There are 2 nodes; the most is 1.")
+    state(place.inputs["nodes"], "UPDATE gpkg_ogr_contents SET feature_count = 1")
+    fails(place, "There are more than 1 nodes.")
 
 
 def test_bad_boundaries(place: Place) -> None:
@@ -386,18 +496,30 @@ def test_bad_boundaries(place: Place) -> None:
 
 
 def test_a_place_too_far_from_the_system(place: Place) -> None:
-    path = place.folder / "boundaries.gpkg"
-    path.unlink()
-    target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
-    layer = target.CreateLayer("b", shared.coordinate_system("EPSG:4326"), ogr.wkbPolygon)
-    feature = ogr.Feature(layer.GetLayerDefn())
-    feature.SetGeometryDirectly(
-        ogr.CreateGeometryFromWkt("POLYGON ((100 0, 101 0, 101 1, 100 1, 100 0))")
-    )
-    layer.CreateFeature(feature)
-    target.Close()
+    lonlat(place, "boundaries", {"b": "POLYGON ((100 0, 101 0, 101 1, 100 1, 100 0))"})
     place.nodes(("A", 2, 5))
     fails(place, "Write auto as the coordinate system.")
+
+
+def test_a_place_that_the_system_does_not_reach(place: Place) -> None:
+    square = "POLYGON ((-171 -53, -169 -53, -169 -51, -171 -51, -171 -53))"
+    lonlat(place, "boundaries", {"b": square})
+    place.nodes(("A", 2, 5))
+    with pytest.raises(karta_tool.ToolError):
+        place.run()
+
+
+@pytest.mark.parametrize("east", [180, 182])
+def test_where_east_meets_west(place: Place, east: int) -> None:
+    square = f"POLYGON ((177 -19, {east} -19, {east} -16, 177 -16, 177 -19))"
+    lonlat(place, "boundaries", {"b": square})
+    lonlat(place, "nodes", {"A": "POINT (178 -17)", "B": "POINT (179.8 -17)"})
+    fails(place, "cross the line of 180 degrees", crs="auto")
+
+
+def test_names_that_the_result_would_replace(place: Place) -> None:
+    place.nodes(("A", 2, 5), ("B", 6, 5), nodes_here="x")
+    fails(place, "has a field nodes_here of its own", node_field="nodes_here")
 
 
 # --- With the other tool, and as a program ------------------------------------------------

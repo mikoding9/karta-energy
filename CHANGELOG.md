@@ -10,7 +10,9 @@ All tools share one version. The tools are experimental.
 
 ### available-land
 
-- Nothing changed in what it does. Code that both tools need moved to `shared.py`.
+- It measures where the regions are, and no longer trusts what the file says about that. If a file was wrong, for example after shapes were deleted, `crs: auto` could choose a system centred on another place.
+- Regions with a field named `karta_fid` or `karta_geom` no longer stop the run.
+- No default changed. Code that both tools need moved to `shared.py`.
 
 ## 0.2.0
 

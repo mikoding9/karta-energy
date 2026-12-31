@@ -19,7 +19,6 @@ from osgeo import gdal, ogr, osr
 
 import karta_tool
 from shared import (
-    ADVICE,
     MAX_STRETCH,
     coordinate_system,
     create_result,
@@ -154,10 +153,11 @@ def _read_nodes(
     index = layer.GetLayerDefn().GetFieldIndex(name_field)
     if index < 0:
         raise fail(f"The nodes have no field {name_field}.")
-    if layer.GetFeatureCount() > MAX_NODES:
+    added = [field["name"] for field in MANIFEST["output"]["fields"]]
+    if name_field.lower() in added:
         raise fail(
-            f"There are {layer.GetFeatureCount():,} nodes; the most is {MAX_NODES:,}. Leave out"
-            " those of low voltage, or split the area."
+            f"The result has a field {name_field} of its own, which would replace the names."
+            " Rename that field of the nodes, or choose another."
         )
     from_system = layer.GetSpatialRef()
     if from_system is None:
@@ -165,10 +165,16 @@ def _read_nodes(
     from_system = from_system.Clone()
     from_system.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     transform = osr.CoordinateTransformation(from_system, system)
-    places: dict[tuple[int, int], Place] = {}
-    seen: dict[str, tuple[int, int]] = {}
+    places: dict[tuple[float, float], Place] = {}
+    seen: dict[str, tuple[float, float]] = {}
     without = 0
-    for feature in layer:
+    # Counted, because the number that a file states can be wrong.
+    for number, feature in enumerate(layer):
+        if number == MAX_NODES:
+            raise fail(
+                f"There are more than {MAX_NODES:,} nodes. Leave out those of low voltage, or"
+                " split the area."
+            )
         point = _point(feature.GetGeometryRef())
         if point is None:
             without += 1
@@ -183,9 +189,12 @@ def _read_nodes(
             x, y, _ = transform.TransformPoint(point.GetX(), point.GetY())
         except RuntimeError:
             x = y = math.inf
-        if not (math.isfinite(x) and math.isfinite(y)):
-            raise fail(f"The node {name[:40]} lies outside the coordinate system. {ADVICE}")
-        where = round(x / SAME_PLACE), round(y / SAME_PLACE)
+        if math.isfinite(x) and math.isfinite(y):
+            where = round(x / SAME_PLACE), round(y / SAME_PLACE)
+        else:
+            # Too far away for the plane, so outside the boundaries.
+            x = y = math.inf
+            where = point.GetX(), point.GetY()
         if seen.setdefault(name, where) != where:
             raise fail(
                 f"The name {name[:40]} stands for nodes in different places. Choose a field in"
@@ -237,7 +246,9 @@ def _assign(places: list[Place], pieces: list[ogr.Geometry]) -> np.ndarray:
     y = np.array([place.y for place in places])
     found = np.full(len(places), -1)
     distance = np.full(len(places), np.inf)
-    for number, piece in enumerate(pieces):
+    # The smallest first: a node in an enclave that isn't cut out of its surroundings is in both.
+    for number in sorted(range(len(pieces)), key=lambda number: pieces[number].GetArea()):
+        piece = pieces[number]
         west, east, south, north = piece.GetEnvelope()
         near = (x >= west - AT_THE_EDGE) & (x <= east + AT_THE_EDGE)
         near &= (y >= south - AT_THE_EDGE) & (y <= north + AT_THE_EDGE)
@@ -275,24 +286,21 @@ def _cells(points: np.ndarray, piece: ogr.Geometry) -> Iterator[tuple[int, ogr.G
     far = 10 * size * np.array([(-1, 0), (1, 0), (0, -1), (0, 1)])
     # From the middle, because small numbers are more exact.
     every = np.vstack([points - middle, far])
-    many = ogr.Geometry(ogr.wkbMultiPoint)
-    for x, y in every:
-        many.AddGeometry(_as_point(x, y))
-    memory = gdal.GetDriverByName("MEM").Create("", 0, 0, 0, gdal.GDT_Unknown)
-    layer = memory.CreateLayer("points", None, ogr.wkbMultiPoint)
-    feature = ogr.Feature(layer.GetLayerDefn())
-    feature.SetGeometryDirectly(many)
-    layer.CreateFeature(feature)
-    answer = memory.ExecuteSQL("SELECT ST_VoronojDiagram(geometry) FROM points", dialect="SQLITE")
-    row = answer.GetNextFeature()  # Kept: the cells live in it.
-    diagram = row.GetGeometryRef() if row is not None else None
-    if diagram is None or diagram.GetGeometryCount() != len(every):
-        raise RuntimeError("the areas can't be drawn")
+    # Points on one circle can break the drawing: its cells then overlap. Moving the points by
+    # less than a centimetre, always in the same way, is enough to draw them.
+    random = np.random.default_rng(0)
+    for shift in (0, 0.0001, 0.001, 0.005):
+        moved = every + shift * random.uniform(-1, 1, every.shape)
+        cells = _diagram(moved)
+        if cells:
+            break
+    else:
+        raise RuntimeError("the nodes lie in a way that this tool can't handle")
     # The cells come in an order of their own. The point nearest to a place inside a cell is
     # the cell's, and it lies within the cell's extent.
-    order = np.argsort(every[:, 0])
-    ordered = every[order]
-    for cell in diagram:
+    order = np.argsort(moved[:, 0])
+    ordered = moved[order]
+    for cell in cells:
         west, east, south, north = cell.GetEnvelope()
         first = np.searchsorted(ordered[:, 0], west - 1)
         last = np.searchsorted(ordered[:, 0], east + 1)
@@ -303,6 +311,34 @@ def _cells(points: np.ndarray, piece: ogr.Geometry) -> Iterator[tuple[int, ogr.G
         index = int(order[first + int(away.argmin())])
         if index < len(points):
             yield index, _moved(cell, *middle)
+
+
+def _diagram(every: np.ndarray) -> list[ogr.Geometry]:
+    """The cells of all points; none if they are wrong."""
+    many = ogr.Geometry(ogr.wkbMultiPoint)
+    for x, y in every:
+        many.AddGeometry(_as_point(x, y))
+    memory = gdal.GetDriverByName("MEM").Create("", 0, 0, 0, gdal.GDT_Unknown)
+    layer = memory.CreateLayer("points", None, ogr.wkbMultiPoint)
+    feature = ogr.Feature(layer.GetLayerDefn())
+    feature.SetGeometryDirectly(many)
+    layer.CreateFeature(feature)
+    answer = memory.ExecuteSQL("SELECT ST_VoronojDiagram(geometry) FROM points", dialect="SQLITE")
+    row = answer.GetNextFeature()
+    diagram = row.GetGeometryRef() if row is not None else None
+    cells = [cell.Clone() for cell in diagram] if diagram is not None else []
+    # Not released on its own: with many polygons that filled the memory.
+    del diagram, row
+    memory.ReleaseResultSet(answer)
+    if len(cells) != len(every):
+        return []
+    extents = np.array([cell.GetEnvelope() for cell in cells])
+    width = extents[:, 1].max() - extents[:, 0].min()
+    height = extents[:, 3].max() - extents[:, 2].min()
+    whole = abs(sum(cell.GetArea() for cell in cells) / (width * height) - 1) < 1e-9
+    # Of a cell that crosses itself the parts can cancel out, so the sum alone doesn't show it.
+    with gdal.quiet_errors():
+        return cells if whole and all(cell.IsValid() for cell in cells) else []
 
 
 def _moved(cell: ogr.Geometry, dx: float, dy: float) -> ogr.Geometry:
@@ -353,6 +389,11 @@ def run(job: karta_tool.Job) -> None:
     prepare_gdal()
     job.progress(0, "Reading the boundaries")
     extent = lonlat_extent(job.inputs["boundaries"], "boundaries")
+    if extent[0] < -179.999 or extent[1] > 179.999:
+        raise fail(
+            "The boundaries reach or cross the line of 180 degrees, where east meets west. This"
+            " tool can't draw areas there."
+        )
     crs = job.params["crs"].strip()
     system = equal_area_system(crs, extent)
     off = stretch(system, extent)
@@ -405,9 +446,7 @@ def run(job: karta_tool.Job) -> None:
                 if done % 100 == 0:
                     job.progress(0.3 + 0.65 * done / len(places), "Drawing the areas")
         except RuntimeError as error:
-            raise fail(
-                f"The areas can't be drawn: {error}. Is one of the boundaries broken?"
-            ) from None
+            raise fail(f"The areas can't be drawn: {error}.") from None
     result.CommitTransaction()
     target.Close()
 
@@ -426,7 +465,9 @@ def run(job: karta_tool.Job) -> None:
             " nearest node gets them."
         )
     if overlap > 10_000:
-        job.note(f"The boundaries overlap by {overlap / 1e6:,.2f} km². That land is in two areas.")
+        job.note(
+            f"The boundaries overlap by {overlap / 1e6:,.2f} km². That land can be in two areas."
+        )
     if off > 0.02:
         job.note(f"Distances are up to {off:.0%} wrong in this coordinate system.")
     if replaced:
@@ -448,6 +489,11 @@ def _write(
     feature["nodes_here"] = len(place.names)
     shape = land.Clone()
     shape.Transform(to_map)
+    with gdal.quiet_errors():
+        valid = shape.IsValid()
+    if not valid:
+        # Where many areas meet, corners less than a nanometre apart can change their order.
+        shape = _polygons(shape.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"]))
     feature.SetGeometryDirectly(ogr.ForceToMultiPolygon(shape))
     result.CreateFeature(feature)
 

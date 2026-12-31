@@ -106,9 +106,12 @@ def stretch(system: osr.SpatialReference, extent: tuple[float, float, float, flo
             lat = min(max(lat, -89.0), 89.0)
             step = 100 / metres
             shrink = math.cos(math.radians(lat))
-            x0, y0, _ = transform.TransformPoint(lon, lat)
-            x1, y1, _ = transform.TransformPoint(lon + step / shrink, lat)
-            x2, y2, _ = transform.TransformPoint(lon, lat + step)
+            try:
+                x0, y0, _ = transform.TransformPoint(lon, lat)
+                x1, y1, _ = transform.TransformPoint(lon + step / shrink, lat)
+                x2, y2, _ = transform.TransformPoint(lon, lat + step)
+            except RuntimeError:
+                raise fail(f"The coordinate system doesn't reach this place. {ADVICE}") from None
             jacobian = np.array([[x1 - x0, x2 - x0], [y1 - y0, y2 - y0]]) / 100
             large, small = np.linalg.svd(jacobian, compute_uv=False)
             # Of the shape only: the system keeps areas, so one is the other's inverse.
@@ -241,15 +244,25 @@ def add_shape(layer: ogr.Layer, geometry: ogr.Geometry, feature_id: int | None =
 def lonlat_extent(path: Path, what: str) -> tuple[float, float, float, float]:
     dataset = open_file(path, "GPKG", gdal.OF_VECTOR)
     layer = dataset.GetLayer(0) if dataset.GetLayerCount() else None
-    if layer is None or layer.GetFeatureCount() == 0:
+    # Measured, because the extent and the count that a file states can be old or wrong.
+    extents, count = [], 0
+    for feature in layer or ():
+        count += 1
+        shape = feature.GetGeometryRef()
+        if shape is not None and not shape.IsEmpty():
+            extents.append(shape.GetEnvelope())
+    if not count:
         raise fail(f"There are no {what}.")
     system = layer.GetSpatialRef()
     if system is None:
         raise fail(f"The {what} have no coordinate system.")
-    extent = layer.GetExtent(can_return_null=True)
-    if extent is None:
+    if not extents:
         raise fail(f"The {what} have no shapes.")
-    west, east, south, north = extent
+    every = np.array(extents)
+    if not np.isfinite(every).all():
+        raise fail(f"One of the {what} has a point that isn't a number.")
+    west, south = map(float, every[:, [0, 2]].min(axis=0))
+    east, north = map(float, every[:, [1, 3]].max(axis=0))
     if system.IsGeographic():
         return west, east, south, north
     system = system.Clone()
@@ -276,12 +289,19 @@ def create_result(
     )
     # The names of the columns that aren't fields. By default they are fid and geom, which the
     # source may have as fields.
-    options = ["FID=karta_fid", "GEOMETRY_NAME=karta_geom"]
+    definition = source.GetLayerDefn()
+    taken = {
+        definition.GetFieldDefn(n).GetName().lower() for n in range(definition.GetFieldCount())
+    }
+    options = []
+    for option, column in (("FID", "karta_fid"), ("GEOMETRY_NAME", "karta_geom")):
+        while column in taken:
+            column += "_"
+        options.append(f"{option}={column}")
     result = target.CreateLayer(name, wgs84, ogr.wkbMultiPolygon, options)
     added = {field["name"]: field["type"] for field in fields}
     replaced = []
     places = []
-    definition = source.GetLayerDefn()
     for index in range(definition.GetFieldCount()):
         field = definition.GetFieldDefn(index)
         if field.GetName().lower() in added:

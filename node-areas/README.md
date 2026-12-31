@@ -38,13 +38,16 @@ If your nodes have a field with one of these names already, it is replaced, and 
 - **A node outside the boundaries** is left out, and its neighbours get the land. A metre is allowed, because a point on a border can fall beside it when coordinates are converted.
 - **A polygon without a node** belongs to no area. The note says how many km² that is. This only happens when areas may not cross boundaries.
 
-It stops when a node has no name, when one name stands for different places, and when the boundaries overlap by more than 0.01 % and areas may not cross them. Smaller overlaps are in two areas, and a note says so from 0.01 km².
+- **A country inside another one** that isn't cut out of it: a node in both belongs to the smaller one.
+
+It stops when a node has no name, when one name stands for different places, and when the boundaries overlap by more than 0.01 % and areas may not cross them. Smaller overlaps can be in two areas, and a note says so from 0.01 km².
 
 ## What it can't tell you
 
 - **The nearest node isn't always the one a park would connect to.** The tool knows nothing about lines, voltage, free capacity, cost, mountains or water.
 - **Distance is in a straight line**, also across a bay or a valley.
 - **An area is only as good as the nodes.** A missing substation gives its land to the neighbours, and nothing in the numbers shows it.
+- **It can't draw areas across the line of 180 degrees**, where east meets west, such as in Fiji or the far east of Russia. It stops there.
 - **It isn't the area that a grid company serves.** Those have borders of their own.
 
 ## Different from PyPSA
@@ -95,9 +98,9 @@ On made-up land, on a laptop (ARM, 2026-12-31, four runs at once):
 
 | Nodes | Points in the boundary | Time | Memory |
 |--:|--:|--:|--:|
-| 1,000 | 10,000 | 0.4 seconds | 0.14 GB |
+| 1,000 | 10,000 | 0.2 seconds | 0.14 GB |
 | 10,000 | 200,000 | 6 seconds | 0.21 GB |
-| 100,000 | 20,000 | 12 seconds | 0.32 GB |
+| 100,000 | 20,000 | 9 seconds | 0.40 GB |
 | 20,000 | 1,000,000 | 1 minute | 0.41 GB |
 
 A very detailed coast costs the most. The nodes and the boundaries must fit in memory.

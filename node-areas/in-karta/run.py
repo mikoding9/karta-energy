@@ -43,7 +43,7 @@ def main(place: Path, env: Path) -> None:
     tool = karta.wait_for_tool("node-areas")
     print(f"Karta sees {tool['name']} {tool['version']}.")
     nodes = karta.upload(place / "nodes.gpkg", "vector")
-    boundaries = karta.upload(place / "regions.gpkg", "vector")
+    boundaries = karta.upload(place / "boundaries.gpkg", "vector")
     landcover = karta.upload(place / "landcover.tif", "raster")
     settings = {"kind": "data", "band": 1, "nodata": 255, "categorical": True}
     asked = {"settings": settings}
