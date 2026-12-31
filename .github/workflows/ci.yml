@@ -30,7 +30,7 @@ jobs:
           cmp "$RUNNER_TEMP/karta_tool.py" karta_tool.py
 
   available-land:
-    name: available-land (inside its image)
+    name: The tools (inside their image)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,11 +40,12 @@ jobs:
       - name: The manifest and the protocol, as it will run
         run: >-
           docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL
-          --security-opt no-new-privileges karta-tool-available-land python3 tool.py check
+          --security-opt no-new-privileges karta-tool-available-land sh -c
+          "python3 tool.py check && python3 node_areas.py check"
       - name: Tests on places counted by hand
         run: |
           docker run --rm --user 0 -v "$PWD:/tools:ro" karta-tool-available-land sh -c \
-            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests"
+            "apt-get update -qq && apt-get install -qq python3-pytest >/dev/null && python3 -m pytest -p no:cacheprovider /tools/available-land/tests /tools/node-areas/tests"
 
   atlite:
     name: available-land (compared with atlite)
@@ -65,6 +66,30 @@ jobs:
             karta-tool-available-land python3 available-land/compare/places.py made-up places
           available-land/compare/run-tool.sh places
           uv run --no-project available-land/compare/with_atlite.py places --strict | tee -a "$GITHUB_STEP_SUMMARY"
+
+  geopandas:
+    name: node-areas (compared with GeoPandas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -f available-land/Dockerfile -t karta-tool-available-land .
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: node-areas/compare/with_geopandas.py
+      - name: The same areas as GeoPandas, on places made up for it
+        run: |
+          set -o pipefail
+          mkdir places
+          docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
+            karta-tool-available-land python3 node-areas/compare/places.py places
+          for place in places/*; do
+            docker run --rm --network none --user "$(id -u)" -v "$PWD/$place:/data" -w /data \
+              karta-tool-available-land python3 /app/node_areas.py run --input nodes=nodes.gpkg \
+              --input boundaries=boundaries.gpkg --params params.json --out result.gpkg
+          done
+          uv run --no-project node-areas/compare/with_geopandas.py places | tee -a "$GITHUB_STEP_SUMMARY"
 
   pypsa:
     name: available-land (into a PyPSA model)

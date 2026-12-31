@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# The available-land tool (experimental). GDAL and NumPy are all it needs, and both are in
-# the GDAL image, the same one karta-worker is built on. From the repository root:
+# All energy tools (experimental): tool.py is available-land, node_areas.py is node-areas.
+# GDAL and NumPy are all they need, and both are in the GDAL image, the same one karta-worker
+# is built on. From the repository root:
 #   docker build -f available-land/Dockerfile -t karta-tool-available-land .
 ARG GDAL_IMAGE=ghcr.io/osgeo/gdal:ubuntu-small-3.13.4@sha256:8e046b5a136714258d371e3b6b56a231832654ed05bf101a116d92db1effa1bf
 FROM ${GDAL_IMAGE}
@@ -11,7 +12,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
 RUN useradd --system --uid 10010 --no-create-home karta
 WORKDIR /app
-COPY LICENSE karta_tool.py available-land/tool.py ./
+COPY LICENSE karta_tool.py shared.py available-land/tool.py ./
+COPY node-areas/tool.py ./node_areas.py
 ENV KARTA_TOOL_HOST=0.0.0.0 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1

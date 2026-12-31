@@ -24,6 +24,7 @@ import numpy as np  # noqa: E402
 from osgeo import gdal, ogr, osr  # noqa: E402
 
 import karta_tool  # noqa: E402
+import shared  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location("available_land_tool", HERE / "tool.py")
 assert SPEC and SPEC.loader
@@ -70,7 +71,7 @@ class Place:
         path = self.folder / f"{name}.gpkg"
         path.unlink(missing_ok=True)
         target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
-        system, plane = tool._system(f"EPSG:{epsg}"), tool._system("EPSG:3035")
+        system, plane = tool.coordinate_system(f"EPSG:{epsg}"), tool.coordinate_system("EPSG:3035")
         layer = target.CreateLayer(name, system, ogr.wkbUnknown, list(options))
         layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
         for field, value in fields.items():
@@ -108,7 +109,7 @@ class Place:
         target = gdal.GetDriverByName("GTiff").Create(str(path), columns, rows, bands, kind)
         target.SetGeoTransform((X + left * 100, size, 0, Y + top * 100, 0, -size))
         if epsg:
-            target.SetSpatialRef(tool._system(f"EPSG:{epsg}"))
+            target.SetSpatialRef(tool.coordinate_system(f"EPSG:{epsg}"))
         if nodata is not None:
             target.GetRasterBand(1).SetNoDataValue(nodata)
         target.GetRasterBand(1).SetUnitType(unit)
@@ -498,8 +499,8 @@ def test_shapes_too_far_away_are_left_out(place: Place) -> None:
     place.vector("nature", shapes | {"near": box(102, 0, 104, 100)}, epsg=3035)
     work = gdal.GetDriverByName("GPKG").Create(str(place.folder / "w.gpkg"), 0, 0, 0)
     extent = (X, X + 10_000, Y, Y + 10_000)
-    plane = tool._system("EPSG:3035")
-    kept = tool._to_plane(
+    plane = tool.coordinate_system("EPSG:3035")
+    kept = tool.to_plane(
         place.inputs["nature"], "nature", work, "n", plane, distance=260, extent=extent
     )
     assert kept.GetFeatureCount() == 1
@@ -653,7 +654,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
     path = place.folder / "regions.gpkg"
     path.unlink()
     target = gdal.GetDriverByName("GPKG").Create(str(path), 0, 0, 0, gdal.GDT_Unknown)
-    layer = target.CreateLayer("r", tool._system("EPSG:4326"), ogr.wkbPolygon)
+    layer = target.CreateLayer("r", tool.coordinate_system("EPSG:4326"), ogr.wkbPolygon)
     layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
     feature = ogr.Feature(layer.GetLayerDefn())
     feature["name"] = "K"
@@ -664,7 +665,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
     cells = np.full((30, 30), 40)
     raster = gdal.GetDriverByName("GTiff").Create(str(place.inputs["landcover"]), 30, 30, 1)
     raster.SetGeoTransform((36.9, 0.01, 0, 0.2, 0, -0.01))
-    raster.SetSpatialRef(tool._system("EPSG:4326"))
+    raster.SetSpatialRef(tool.coordinate_system("EPSG:4326"))
     raster.GetRasterBand(1).WriteArray(cells)
     raster.Close()
     found = place.run(crs="auto")["K"]
@@ -677,7 +678,7 @@ def test_europes_system_elsewhere(place: Place) -> None:
 def test_long_borders_follow_the_map(place: Place) -> None:
     # A box of 10 by 2 degrees with corners only. Its area on the ellipsoid, with borders along
     # the parallels, is known: not that of the straight lines between the corners on the plane.
-    wgs84 = tool._system("EPSG:4326")
+    wgs84 = tool.coordinate_system("EPSG:4326")
     box_ = ogr.CreateGeometryFromWkt("POLYGON ((20 55, 30 55, 30 57, 20 57, 20 55))")
     fine = box_.Clone()
     fine.Segmentize(0.001)
@@ -796,6 +797,30 @@ def test_overviews_are_not_read(place: Place) -> None:
     raster.Close()
     place.run()
     fails(place, "The land cover has", classes=[60])
+
+
+def test_a_shape_with_corners_almost_in_one_place_is_not_lost(place: Place) -> None:
+    # Triangles whose tip has a few corners within some nanometres of each other, in any order.
+    # Of about one in a thousand GDAL's usual repair keeps nothing.
+    lost = 0
+    random = np.random.default_rng(3)
+    with gdal.quiet_errors():
+        for _ in range(4000):
+            count = int(random.integers(3, 7))
+            tip = random.integers(-3, 4, (count, 2)) * 1e-9 * 10 ** random.integers(0, 2)
+            turn = random.random() * 2 * math.pi
+            far = [(10_000 * math.cos(way), 10_000 * math.sin(way)) for way in (turn, turn + 0.8)]
+            corners = [*tip, *(far if random.random() < 0.5 else far[::-1])]
+            ring = ", ".join(f"{X + x:.17g} {Y + y:.17g}" for x, y in [*corners, corners[0]])
+            shape = ogr.CreateGeometryFromWkt(f"POLYGON (({ring}))")
+            if shape.IsValid():
+                continue
+            alone = shape.MakeValid(["METHOD=STRUCTURE", "KEEP_COLLAPSED=NO"])
+            lost += alone is None or alone.GetArea() < 1e6
+            kept = shared.clean_shape(shape, "regions", False)
+            assert kept is not None
+            assert kept.GetArea() == pytest.approx(5e7 * math.sin(0.8), rel=1e-6)
+    assert lost  # Or this test shows nothing.
 
 
 def test_the_command_line(place: Place, tmp_path: Path) -> None:

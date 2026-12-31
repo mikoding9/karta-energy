@@ -1,6 +1,6 @@
 name: Inside Karta
 
-# Runs the tool as a step of a recipe in a throwaway Karta, of the release in KARTA_VERSION, with
+# Runs the tools as steps of a recipe in a throwaway Karta, of the release in KARTA_VERSION, with
 # the Compose file that people use. When something changes that Karta sees, and by hand.
 on:
   pull_request:
@@ -9,7 +9,7 @@ on:
       - karta_tool.py
       - "*/Dockerfile"
       - deploy/**
-      - available-land/in-karta/**
+      - "*/in-karta/**"
       - .github/workflows/in-karta.yml
   workflow_dispatch:
 
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   recipe:
-    name: available-land in a recipe
+    name: The tools in recipes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -45,20 +45,25 @@ jobs:
       - name: Add the tools, as the guide says
         working-directory: kartacms/.browser-tests
         run: |
-          cp "$GITHUB_WORKSPACE/deploy/compose.karta-energy.yaml" deploy/
-          sed -i 's#^COMPOSE_FILE=.*#COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml#' .env
+          cp "$GITHUB_WORKSPACE"/deploy/compose.{karta-energy,node-areas}.yaml deploy/
+          sed -i 's#^COMPOSE_FILE=.*#COMPOSE_FILE=deploy/compose.yaml:deploy/compose.karta-energy.yaml:deploy/compose.node-areas.yaml#' .env
           printf '\nKARTA_ENERGY_IMAGE=karta-energy\n' >> .env
-          docker compose up -d --wait karta-energy karta-worker
+          docker compose up -d --wait karta-energy karta-node-areas karta-worker
       - name: Make a layer with a recipe
         run: |
           mkdir place
           docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
             karta-energy python3 available-land/example/place.py place
           python3 available-land/in-karta/run.py place kartacms/.browser-tests/.env
+      - name: The areas of nodes, and the land in them
+        run: |
+          docker run --rm --network none --user "$(id -u)" -v "$PWD:/repo" -w /repo \
+            karta-energy python3 node-areas/in-karta/place.py place
+          python3 node-areas/in-karta/run.py place kartacms/.browser-tests/.env
       - name: Logs
         if: failure()
         working-directory: kartacms/.browser-tests
-        run: docker compose logs --no-color --tail 80 karta-energy karta-worker
+        run: docker compose logs --no-color --tail 80 karta-energy karta-node-areas karta-worker
       - name: Remove Karta
         if: always()
         run: kartacms/scripts/browser-tests-stack.sh down

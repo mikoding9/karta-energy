@@ -2,6 +2,19 @@
 
 All tools share one version. The tools are experimental.
 
+## Unreleased
+
+### node-areas
+
+- New tool: the land nearest to each node of a grid, cut at your boundaries. Its result can be the regions of `available-land`. `deploy/compose.node-areas.yaml` adds it to a Karta that has the first tool.
+
+### available-land
+
+- It measures where the regions are, and no longer trusts what the file says about that. If a file was wrong, for example after shapes were deleted, `crs: auto` could choose a system centred on another place.
+- A broken shape with several corners less than a nanometre or so apart could disappear when it was repaired: a region then had no result, and an excluded area counted as available. It is rare, and now the shape stays.
+- Regions with a field named `karta_fid` or `karta_geom` no longer stop the run.
+- No default changed. Code that both tools need moved to `shared.py`.
+
 ## 0.2.0
 
 **Needs Karta 0.15.0 or later:** the tools speak its new protocol, OGC API - Processes 1.0. `deploy/compose.karta-energy.yaml` adds them to a Karta that you host yourself.

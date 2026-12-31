@@ -5,6 +5,7 @@ Energy tools for [kartaCMS](https://kartacms.com), the open-source geospatial CM
 | Tool | What it answers |
 |---|---|
 | [`available-land`](available-land/README.md) | How much land in each region could hold wind or solar parks, and how many megawatts at most? |
+| [`node-areas`](node-areas/README.md) | Which land is nearest to which node of a grid? Its result can be the regions of `available-land`. **Not released yet:** it needs an image that you build yourself |
 
 A tool is a container that Karta runs as one step of a recipe. It gets layers and settings, and gives back a new layer. It has no internet access and none of Karta's passwords. Each tool also works without Karta, from the command line.
 
@@ -31,16 +32,18 @@ You need a Karta that you host yourself, 0.15.0 or later, with `karta-worker`, a
    ```
 4. **Run `docker compose up -d`.** The tool is then a step that you can choose when you make a layer with a recipe.
 
+**For `node-areas` too**, copy [`deploy/compose.node-areas.yaml`](deploy/compose.node-areas.yaml) beside the first file, and add it to the end of `COMPOSE_FILE`: `:deploy/compose.node-areas.yaml`. It is the same image in a second container, which takes about 40 MB while it waits. The image of 0.2.0 doesn't have this tool: use 0.3.0 or later, or build it yourself.
+
 Saved recipes with `available-land` keep working, and keep their numbers.
 
-- **Memory:** the tool may use 1 GB, for one run at a time. `KARTA_ENERGY_MEMORY` and `KARTA_ENERGY_RUNS` change that.
+- **Memory:** each tool may use 1 GB, for one run at a time. `KARTA_ENERGY_MEMORY` and `KARTA_ENERGY_RUNS` change that.
 - **Disk:** files in the making need space. A run with 500,000 roads took 2.5 GB.
 - **Karta says that your regions aren't areas?** Karta up to 0.15.0 does that with a GeoJSON file that has both Polygon and MultiPolygon shapes. Convert the file with GDAL, and upload the result as a new layer:
 
   ```sh
   ogr2ogr -nlt MULTIPOLYGON regions.gpkg regions.geojson
   ```
-- **Tools of your own:** if you set `KARTA_TOOLS` yourself, add `available-land=http://karta-energy:8080` to it.
+- **Tools of your own:** if you set `KARTA_TOOLS` yourself, add `available-land=http://karta-energy:8080` to it, and for the second tool `node-areas=http://karta-node-areas:8080`, with commas between.
 
 ### Without Karta
 

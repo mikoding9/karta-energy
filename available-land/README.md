@@ -1,6 +1,6 @@
 # Available land for wind or solar (experimental)
 
-How much land in each region could hold wind or solar parks, and how many megawatts at most? This tool answers that for any regions you have: counties, countries, or the areas around the nodes of a grid model. Energy models such as PyPSA take the number as `p_nom_max`, the upper limit of what they may build in a region.
+How much land in each region could hold wind or solar parks, and how many megawatts at most? This tool answers that for any regions you have: counties, countries, or [the areas around the nodes](../node-areas/README.md) of a grid model. Energy models such as PyPSA take the number as `p_nom_max`, the upper limit of what they may build in a region.
 
 It is a [custom tool](https://kartacms.com/docs/operate/custom-tools/) for kartaCMS. It works without Karta too.
 
