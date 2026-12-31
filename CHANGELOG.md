@@ -2,7 +2,9 @@
 
 All tools share one version. The tools are experimental.
 
-## Unreleased
+## 0.3.0
+
+**Needs Karta 0.15.0 or later**, as before. Saved recipes keep working.
 
 ### node-areas
 
