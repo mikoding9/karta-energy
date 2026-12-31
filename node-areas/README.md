@@ -27,7 +27,7 @@ One area for each node, with all its fields, and:
 
 | Field | Meaning |
 |---|---|
-| `area_km2` | Size of the area |
+| `node_area_km2` | Size of the area. `available-land` adds its own `area_km2`, of the same shape |
 | `nodes_here` | How many nodes are in this exact place |
 
 If your nodes have a field with one of these names already, it is replaced, and a note says so.

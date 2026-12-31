@@ -126,7 +126,7 @@ class Place:
         return found
 
     def areas(self, **params: Any) -> dict[Any, float]:
-        return {name: row["area_km2"] for name, row in self.run(**params).items()}
+        return {name: row["node_area_km2"] for name, row in self.run(**params).items()}
 
 
 @pytest.fixture
@@ -374,7 +374,7 @@ def test_many_boundaries_need_little_memory(place: Place, tmp_path: Path) -> Non
     assert done.returncode == 0, done.stdout + done.stderr
     assert int(done.stderr.split()[-1]) < 400_000  # kB. It was over 1 GB.
     dataset = gdal.OpenEx(str(tmp_path / "r.gpkg"))
-    found = [feature["area_km2"] for feature in dataset.GetLayer(0)]
+    found = [feature["node_area_km2"] for feature in dataset.GetLayer(0)]
     assert found == pytest.approx([0.5] * 800, abs=1e-5)
 
 
@@ -391,7 +391,7 @@ def test_a_small_overlap_is_said(place: Place) -> None:
 def test_nodes_in_one_place(place: Place) -> None:
     place.nodes(("A 380", 2, 5), ("A 110", 2, 5), ("B", 6, 5))
     found = place.run()
-    assert {name: row["area_km2"] for name, row in found.items()} == pytest.approx(
+    assert {name: row["node_area_km2"] for name, row in found.items()} == pytest.approx(
         {"A 380": 40, "B": 60}, abs=1e-3
     )
     assert {name: row["nodes_here"] for name, row in found.items()} == {"A 380": 2, "B": 1}
@@ -420,19 +420,19 @@ def test_a_node_without_a_point(place: Place) -> None:
 
 
 def test_fields_are_kept(place: Place) -> None:
-    place.nodes(("A", 2, 5), ("B", 6, 5), voltage=380.0, operator="grid", area_km2=7.0)
+    place.nodes(("A", 2, 5), ("B", 6, 5), voltage=380.0, operator="grid", node_area_km2=7.0)
     found = place.run()
     assert found["A"]["voltage"] == 380
     assert found["A"]["operator"] == "grid"
-    assert found["A"]["area_km2"] == pytest.approx(40, abs=1e-3)
-    assert place.notes == ["The nodes had these fields already; they were replaced: area_km2."]
+    assert found["A"]["node_area_km2"] == pytest.approx(40, abs=1e-3)
+    assert place.notes == ["The nodes had these fields already; they were replaced: node_area_km2."]
 
 
 def test_fields_named_like_the_columns_of_the_result(place: Place) -> None:
     place.nodes(("A", 2, 5), ("B", 6, 5), karta_fid="x", karta_geom="y")
     found = place.run()
     assert (found["A"]["karta_fid"], found["A"]["karta_geom"]) == ("x", "y")
-    assert found["A"]["area_km2"] == pytest.approx(40, abs=1e-3)
+    assert found["A"]["node_area_km2"] == pytest.approx(40, abs=1e-3)
 
 
 def test_whole_numbers_as_names(place: Place) -> None:
@@ -555,6 +555,11 @@ def test_the_areas_are_regions_of_available_land(place: Place, tmp_path: Path) -
     assert found["A"]["available_km2"] == pytest.approx(40, abs=1e-6)
     assert found["B"]["available_km2"] == pytest.approx(10, abs=1e-6)
     assert found["A"]["nodes_here"] == 1
+    # Karta refuses a tool that adds a field that is there already.
+    ours = {field["name"] for field in tool.MANIFEST["output"]["fields"]}
+    theirs = {field["name"] for field in land.MANIFEST["output"]["fields"]}
+    assert not ours & theirs
+    assert found["A"]["node_area_km2"] == pytest.approx(40, abs=1e-3)
     assert found["A"]["area_km2"] == pytest.approx(40, abs=1e-3)
 
 

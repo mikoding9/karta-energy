@@ -21,8 +21,8 @@ SPEC.loader.exec_module(first)
 
 # The first 40 columns of the first square are cropland, 30 of the second, and all of the third.
 WANTED = {
-    "west": {"area_km2": 100, "nodes_here": 1, "available_km2": 40},
-    "east": {"area_km2": 200, "nodes_here": 1, "available_km2": 130},
+    "west": {"node_area_km2": 100, "nodes_here": 1, "available_km2": 40},
+    "east": {"node_area_km2": 200, "nodes_here": 1, "available_km2": 130},
 }
 
 

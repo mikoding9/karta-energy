@@ -99,7 +99,7 @@ MANIFEST: dict[str, Any] = {
         "geometry": "polygon",
         "keepsFieldsOf": "nodes",
         "fields": [
-            {"name": "area_km2", "type": "number", "title": "Area (km²)"},
+            {"name": "node_area_km2", "type": "number", "title": "Area (km²)"},
             {"name": "nodes_here", "type": "number", "title": "Nodes in this place"},
         ],
     },
@@ -486,7 +486,7 @@ def _write(
     feature = ogr.Feature(result.GetLayerDefn())
     feature.SetFromWithMap(nodes.GetFeature(place.feature), True, positions)
     feature.SetFID(place.feature)
-    feature["area_km2"] = land.GetArea() / 1e6
+    feature["node_area_km2"] = land.GetArea() / 1e6
     feature["nodes_here"] = len(place.names)
     shape = land.Clone()
     shape.Transform(to_map)

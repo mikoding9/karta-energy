@@ -56,7 +56,7 @@ def main(places: Path) -> None:
         ours = gpd.read_file(place / "result.gpkg").set_index("name").to_crs(PLANE)
         same = draw(nodes, land, PLANE).reindex(ours.index)
         apart = ours.geometry.symmetric_difference(same).area / ours.area
-        reported = (ours["area_km2"] * 1e6 / same.area - 1).abs()
+        reported = (ours["node_area_km2"] * 1e6 / same.area - 1).abs()
         worst = max(apart.max(), reported.max())
         if len(ours) != len(nodes) or not worst < MOST:
             wrong.append(f"{place.name}: {len(ours)} of {len(nodes)} areas, {worst:.1e} apart")
